@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+.md-body h1 { font-size: 1.5rem; font-weight: 700; margin: 1rem 0 0.5rem; color: #1e293b; }
+.md-body h2 { font-size: 1.2rem; font-weight: 600; margin: 1.25rem 0 0.5rem; color: #312e81; border-bottom: 1px solid #e0e7ff; padding-bottom: 0.25rem; }
+.md-body h3 { font-size: 1.05rem; font-weight: 600; margin: 1rem 0 0.4rem; color: #334155; }
+.md-body p  { margin: 0.5rem 0; line-height: 1.7; color: #475569; }
+.md-body ul, .md-body ol { margin: 0.5rem 0 0.5rem 1.25rem; list-style: disc; color: #475569; }
+.md-body ol { list-style: decimal; }
+.md-body li { margin: 0.25rem 0; }
+.md-body code { background: #eef2ff; padding: 0.15rem 0.4rem; border-radius: 6px; font-size: 0.85em; color: #4338ca; }
+.md-body pre { background: #f8fafc; border: 1px solid #e2e8f0; padding: 0.9rem; border-radius: 10px; overflow-x: auto; margin: 0.75rem 0; }
+.md-body pre code { background: transparent; padding: 0; color: #1e293b; }
+.md-body table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.9rem; }
+.md-body th, .md-body td { border: 1px solid #e2e8f0; padding: 0.5rem 0.75rem; text-align: left; }
+.md-body th { background: #f1f5f9; color: #1e293b; }
+.md-body blockquote { border-left: 3px solid #a5b4fc; background: #f5f3ff; padding: 0.5rem 0.75rem; border-radius: 0 8px 8px 0; color: #475569; margin: 0.5rem 0; }

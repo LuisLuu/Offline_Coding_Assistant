@@ -1,0 +1,43 @@
+# === LLM Weights & Downloaded Binaries (NEVER commit) ===
+models-active/
+*.gguf
+*.bin
+engine/llama-cpp/
+engine/tools/
+*.exe
+*.dll
+*.zip
+
+# === Local Data, Workspaces, Caches & Logs ===
+data/
+*.db
+*.db-wal
+*.db-shm
+workspaces/
+tmp/
+logs/
+
+# === Python Backend ===
+backend/.venv/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# === React / Vite Frontend ===
+frontend/node_modules/
+node_modules/
+frontend/dist/
+dist/
+.vite/
+
+# === Secrets, Environment & OS/IDE ===
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
