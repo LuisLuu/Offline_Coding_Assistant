@@ -14,7 +14,85 @@ export interface AuditDetail extends AuditSummary {
   dossier: any | null;
   scout: any | null;
   reports: Record<string, string>;
-  qa_history: { role: string; content: string; created_at: string }[];
+  qa_history: {
+    role: string;
+    content: string;
+    reasoning?: string;
+    referenced_files?: string[];
+    created_at: string;
+  }[];
+}
+
+export interface SystemVitals {
+  backend: string;
+  llm_router: {
+    url: string;
+    online: boolean;
+    models: { id: string; status: string }[];
+    error: string | null;
+  };
+  scanners: { trivy: boolean; gitleaks: boolean };
+  storage: {
+    drive: string;
+    role: string;
+    present: boolean;
+    total_gb?: number;
+    used_gb?: number;
+    free_gb?: number;
+    used_pct?: number;
+  }[];
+  audits: { total: number; completed: number; running: number; failed: number };
+}
+
+export interface AgentPreferences {
+  include_tldr: boolean;
+  include_code_fixes: boolean;
+  tone: "concise" | "balanced" | "mentor";
+  custom_instructions: string;
+}
+
+export async function getVitals(): Promise<SystemVitals> {
+  const r = await fetch(`${API_BASE}/api/system/vitals`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function unloadModel(model: string): Promise<void> {
+  await fetch(`${API_BASE}/api/system/unload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  });
+}
+
+export async function getPreferences(): Promise<AgentPreferences> {
+  const r = await fetch(`${API_BASE}/api/system/preferences`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function savePreferences(prefs: AgentPreferences): Promise<AgentPreferences> {
+  const r = await fetch(`${API_BASE}/api/system/preferences`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(prefs),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function getOnboarding(): Promise<any> {
+  const r = await fetch(`${API_BASE}/api/system/onboarding`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function shutdownApp(): Promise<void> {
+  await fetch(`${API_BASE}/api/system/shutdown`, { method: "POST" });
+}
+
+export async function nukeApp(): Promise<void> {
+  await fetch(`${API_BASE}/api/system/wipe-shutdown`, { method: "POST" });
 }
 
 export async function listAudits(): Promise<AuditSummary[]> {
@@ -48,12 +126,35 @@ export async function startUploadAudit(files: { file: File; relPath: string }[])
   return r.json();
 }
 
+export async function renameAudit(id: string, project_name: string): Promise<void> {
+  const r = await fetch(`${API_BASE}/api/audits/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project_name }),
+  });
+  if (!r.ok) throw new Error(await r.text());
+}
+
+export async function rerunAudit(id: string): Promise<void> {
+  const r = await fetch(`${API_BASE}/api/audits/${id}/rerun`, { method: "POST" });
+  if (!r.ok) throw new Error((await r.json()).detail || "Failed to re-run audit");
+}
+
+export async function deleteAudit(id: string): Promise<void> {
+  const r = await fetch(`${API_BASE}/api/audits/${id}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(await r.text());
+}
+
 export async function askQuestion(id: string, question: string, model: "architect" | "scout") {
   const r = await fetch(`${API_BASE}/api/audits/${id}/qa`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ question, model }),
   });
-  if (!r.ok) throw new Error(await r.text());
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch {}
+    throw new Error(msg);
+  }
   return r.json() as Promise<{ answer: string; referenced_files: string[] }>;
 }
