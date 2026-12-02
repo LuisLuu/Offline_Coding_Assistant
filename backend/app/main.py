@@ -116,3 +116,7 @@ def export_bundle(audit_id: str):
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="audit-{audit_id}.zip"'},
     )
+@app.get("/api/system/onboarding")
+def system_onboarding():
+    from app.system.hardware import analyze_hardware
+    return analyze_hardware()

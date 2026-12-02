@@ -3,8 +3,9 @@ import json, os, re, subprocess, tempfile
 from pathlib import Path
 from app.schemas.dossier import SecurityFinding
 
-TOOLS_DIR = Path(r"D:\ai-office\engine\tools")
-TRIVY_CACHE = Path(r"D:\ai-office\tmp\trivy-cache")
+APP_ROOT = Path(__file__).resolve().parents[3]
+TOOLS_DIR = APP_ROOT / "engine" / "tools"
+TRIVY_CACHE = APP_ROOT / "tmp" / "trivy-cache"
 
 STATIC_RULES = [
     ("SQLI_TEMPLATE", "HIGH", "Possible SQL injection via template literal",
@@ -43,7 +44,7 @@ def run_security_scanners(root: Path, files: list[Path]) -> tuple[list[SecurityF
     # 2) Gitleaks (hardcoded secrets)
     gitleaks = TOOLS_DIR / "gitleaks.exe"
     if gitleaks.is_file():
-        with tempfile.NamedTemporaryFile(dir=r"D:\ai-office\tmp", suffix=".json", delete=False) as tf:
+        with tempfile.NamedTemporaryFile(dir=str(APP_ROOT / "tmp"), suffix=".json", delete=False) as tf:
             rep_path = Path(tf.name)
         try:
             subprocess.run(

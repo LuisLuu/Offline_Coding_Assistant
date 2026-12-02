@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DB_PATH = Path(r"D:\ai-office\data\ai_office.db")
+DB_PATH = Path(__file__).resolve().parents[3] / "data" / "ai_office.db"
 
 class AuditStore:
     def __init__(self, db_path: Path = DB_PATH) -> None:

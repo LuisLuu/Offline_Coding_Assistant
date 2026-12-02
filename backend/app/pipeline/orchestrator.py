@@ -8,7 +8,7 @@ from app.stage0.runner import Stage0ReconRunner
 from app.stage1.scout import Stage1ScoutRunner
 from app.stage2.architect import Stage2ArchitectRunner
 
-WORKSPACES_DIR = Path(r"D:\ai-office\workspaces")
+WORKSPACES_DIR = Path(__file__).resolve().parents[3] / "workspaces"
 
 class AuditPipeline:
     def __init__(self, store: AuditStore) -> None:
