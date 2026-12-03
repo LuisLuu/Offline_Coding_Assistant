@@ -158,3 +158,22 @@ export async function askQuestion(id: string, question: string, model: "architec
   }
   return r.json() as Promise<{ answer: string; referenced_files: string[] }>;
 }
+export async function saveModelsIni(content: string): Promise<{ ok: boolean; path: string }> {
+  const r = await fetch(`${API_BASE}/api/system/save-models-ini`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function restartRouter(): Promise<{ ok: boolean; router: any }> {
+  const r = await fetch(`${API_BASE}/api/system/restart-router`, { method: "POST" });
+  if (!r.ok) {
+    let msg = await r.text();
+    try { msg = JSON.parse(msg).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}

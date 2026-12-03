@@ -26,10 +26,20 @@ class FileAstSummary(BaseModel):
     classes: list[str] = Field(default_factory=list)
     routes: list[str] = Field(default_factory=list)
 
+class ResolvedEndpoint(BaseModel):
+    method: str
+    full_path: str
+    mount_prefix: str
+    route_path: str
+    mount_file: str
+    route_file: str
+    middlewares: list[str] = Field(default_factory=list)
+
 class SqlTableInfo(BaseModel):
     name: str
     source_file: str
     columns: list[str] = Field(default_factory=list)
+    column_types: dict[str, str] = Field(default_factory=dict)
     primary_keys: list[str] = Field(default_factory=list)
     foreign_keys: list[str] = Field(default_factory=list)
 
@@ -54,14 +64,16 @@ class SecurityFinding(BaseModel):
     detail: str = ""
 
 class ProjectDossier(BaseModel):
-    schema_version: str = "1.0"
+    schema_version: str = "1.1"
     generated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     repo_root: str
     duration_seconds: float = 0.0
     total_files_indexed: int = 0
     files_by_extension: dict[str, int] = Field(default_factory=dict)
+    file_inventory: list[str] = Field(default_factory=list)
     manifest: ManifestInfo = Field(default_factory=ManifestInfo)
     ast_files: list[FileAstSummary] = Field(default_factory=list)
+    resolved_endpoints: list[ResolvedEndpoint] = Field(default_factory=list)
     repo_map_text: str = ""
     sql_map: SqlMap = Field(default_factory=SqlMap)
     security_findings: list[SecurityFinding] = Field(default_factory=list)

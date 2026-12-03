@@ -1,53 +1,73 @@
-param([ValidateSet("start","stop")] [string]$Action)
+param(
+  [ValidateSet("start", "stop")]
+  [string]$Action = "start"
+)
 
-$Root   = Split-Path -Parent $PSScriptRoot
-$ports  = @(8081, 8000, 5173)
-$logDir = Join-Path $Root "logs"
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$Root = Split-Path -Parent $PSScriptRoot
+$LogsDir = Join-Path $Root "logs"
+New-Item -ItemType Directory -Force -Path $LogsDir | Out-Null
 
-$extraPaths = @("C:\Program Files\nodejs", "$env:LOCALAPPDATA\Programs\nodejs", "$env:APPDATA\npm", "$env:USERPROFILE\.volta\bin") | Where-Object { Test-Path $_ }
-if ($extraPaths) { $env:PATH = ($extraPaths -join ";") + ";" + $env:PATH }
-
-function Stop-Office {
-  foreach ($port in $ports) {
-    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+function Stop-ByPort([int[]]$Ports) {
+  foreach ($p in $Ports) {
+    $conns = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
     foreach ($c in $conns) {
-      if ($c.OwningProcess -gt 4) { & taskkill /PID $c.OwningProcess /T /F 2>$null | Out-Null }
+      if ($c.OwningProcess -gt 0) {
+        Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
+      }
     }
   }
-  Get-Process -Name "llama-server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 
-if ($Action -eq "stop") { Stop-Office; exit 0 }
+if ($Action -eq "stop") {
+  Stop-ByPort @(8081, 8000, 5173)
+  exit 0
+}
 
-Stop-Office
+# Clean any stale listeners first
+Stop-ByPort @(8081, 8000, 5173)
 Start-Sleep -Milliseconds 500
 
-$llamaExe  = Join-Path $Root "engine\llama-cpp\llama-server.exe"
+# 1. Start llama-server router if binary + models.ini exist (supports nested zip folders)
+$llamaDir = Join-Path $Root "engine\llama-cpp"
+$llamaExe = $null
+if (Test-Path (Join-Path $llamaDir "llama-server.exe")) {
+  $llamaExe = Join-Path $llamaDir "llama-server.exe"
+} elseif (Test-Path $llamaDir) {
+  $found = Get-ChildItem $llamaDir -Recurse -Filter "llama-server.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { $llamaExe = $found.FullName }
+}
 $modelsIni = Join-Path $Root "config\models.ini"
-if ((Test-Path $llamaExe) -and (Test-Path $modelsIni)) {
-  Start-Process -FilePath $llamaExe -WindowStyle Hidden `
-    -WorkingDirectory (Join-Path $Root "engine\llama-cpp") `
-    -ArgumentList "--host", "127.0.0.1", "--port", "8081", "--models-preset", $modelsIni, "--models-max", "1" `
-    -RedirectStandardOutput "$logDir\router.log" -RedirectStandardError "$logDir\router.err.log"
+if ($llamaExe -and (Test-Path $modelsIni)) {
+  $iniText = [System.IO.File]::ReadAllText($modelsIni)
+  [System.IO.File]::WriteAllText($modelsIni, $iniText, (New-Object System.Text.UTF8Encoding $false))
+  Start-Process -FilePath $llamaExe `
+    -ArgumentList "--models-preset `"$modelsIni`" --models-max 1 --host 127.0.0.1 --port 8081" `
+    -WorkingDirectory (Split-Path -Parent $llamaExe) `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $LogsDir "router.log") `
+    -RedirectStandardError (Join-Path $LogsDir "router.err.log")
 }
 
+# 2. Start FastAPI backend
 $pyExe = Join-Path $Root "backend\.venv\Scripts\python.exe"
-Start-Process -FilePath $pyExe -WindowStyle Hidden `
-  -WorkingDirectory (Join-Path $Root "backend") `
-  -ArgumentList "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000" `
-  -RedirectStandardOutput "$logDir\backend.log" -RedirectStandardError "$logDir\backend.err.log"
-
-$npmCmd = (Get-Command npm.cmd, npm -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if ($npmCmd) {
-  Start-Process -FilePath $npmCmd -WindowStyle Hidden `
-    -WorkingDirectory (Join-Path $Root "frontend") `
-    -ArgumentList "run", "dev" `
-    -RedirectStandardOutput "$logDir\frontend.log" -RedirectStandardError "$logDir\frontend.err.log"
+if (Test-Path $pyExe) {
+  Start-Process -FilePath $pyExe `
+    -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port 8000" `
+    -WorkingDirectory (Join-Path $Root "backend") `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $LogsDir "backend.log") `
+    -RedirectStandardError (Join-Path $LogsDir "backend.err.log")
 }
 
-for ($i = 0; $i -lt 24; $i++) {
-  if (Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue) { break }
-  Start-Sleep -Milliseconds 500
-}
-Start-Process "http://127.0.0.1:5173/"
+# 3. Start Vite frontend
+$npmCmd = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
+if (-not $npmCmd) { $npmCmd = "npm.cmd" }
+Start-Process -FilePath $npmCmd `
+  -ArgumentList "run dev -- --host 127.0.0.1 --port 5173" `
+  -WorkingDirectory (Join-Path $Root "frontend") `
+  -WindowStyle Hidden `
+  -RedirectStandardOutput (Join-Path $LogsDir "frontend.log") `
+  -RedirectStandardError (Join-Path $LogsDir "frontend.err.log")
+
+Start-Sleep -Seconds 2
+Start-Process "http://127.0.0.1:5173"

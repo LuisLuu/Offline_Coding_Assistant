@@ -1,13 +1,15 @@
 from __future__ import annotations
-import json, re
+
+import json
+import re
+from typing import Any, AsyncGenerator
+
 import httpx
 
-LLM_BASE_URL = "http://127.0.0.1:8080"
 
 class LocalLLMClient:
-    def __init__(self, base_url: str = LLM_BASE_URL) -> None:
+    def __init__(self, base_url: str = "http://127.0.0.1:8081") -> None:
         self.base_url = base_url.rstrip("/")
-        self.timeout = httpx.Timeout(600.0, connect=10.0)
 
     async def chat(
         self,
@@ -16,8 +18,9 @@ class LocalLLMClient:
         user: str,
         max_tokens: int = 2048,
         temperature: float = 0.2,
+        enable_thinking: bool | None = None,
     ) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
@@ -25,29 +28,72 @@ class LocalLLMClient:
             ],
             "max_tokens": max_tokens,
             "temperature": temperature,
+            "stream": False,
         }
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
+        if enable_thinking is not None:
+            payload["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
 
-    async def unload_model(self, model: str) -> None:
-        """Explicitly unload a model in llama-server Router Mode to keep 8 GB VRAM clean."""
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            try:
-                await client.post(f"{self.base_url}/models/unload", json={"model": model})
-            except Exception:
-                # --models-max 1 still guarantees LRU eviction on next stage
-                pass
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=15.0)) as client:
+            r = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+            r.raise_for_status()
+            data = r.json()
+        msg = data["choices"][0]["message"]
+        return (msg.get("content") or msg.get("reasoning_content") or "").strip()
+
+    async def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        max_tokens: int = 3072,
+        temperature: float = 0.2,
+    ) -> AsyncGenerator[dict[str, str], None]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "stream": True,
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=15.0)) as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/v1/chat/completions", json=payload
+            ) as resp:
+                resp.raise_for_status()
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    body = line[5:].strip()
+                    if body == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(body)
+                    except Exception:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        yield {"type": "reasoning", "text": delta["reasoning_content"]}
+                    if delta.get("content"):
+                        yield {"type": "token", "text": delta["content"]}
+
+    async def unload_model(self, model: str) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                r = await client.post(f"{self.base_url}/models/unload", json={"model": model})
+                return r.status_code < 400
+        except Exception:
+            return False
 
     @staticmethod
-    def extract_json(raw: str) -> dict:
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.S)
-        try:
-            return json.loads(cleaned)
-        except json.JSONDecodeError:
-            m = re.search(r"\{.*\}", cleaned, flags=re.S)
-            if m:
-                return json.loads(m.group(0))
-            return {"raw_fallback": raw.strip()}
+    def extract_json(raw: str) -> dict[str, Any]:
+        text = (raw or "").strip()
+        fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
+        if fenced:
+            text = fenced.group(1)
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            text = text[start : end + 1]
+        return json.loads(text)
