@@ -768,7 +768,7 @@ async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingRespons
             else:
                 model_to_use = model_id
 
-            yield f"data: {json.dumps({'type': 'refs', 'referenced_files': refs})}\n\n"
+            yield f"data: {json.dumps({'type': 'status', 'text': f'{model_to_use} reading context...', 'referenced_files': refs})}\n\n"
             async for chunk in llm.chat_stream(
                 model=model_to_use, messages=messages, max_tokens=3072
             ):
@@ -786,8 +786,8 @@ async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingRespons
                 reasoning=full_reasoning,
                 referenced_files=refs,
             )
-            yield f"data: {json.dumps({'type': 'done', 'referenced_files': refs})}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'answer': full_answer, 'reasoning': full_reasoning, 'referenced_files': refs})}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'text': f'Error: {exc}'})}\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")

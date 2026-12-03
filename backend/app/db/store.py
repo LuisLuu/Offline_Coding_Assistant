@@ -53,6 +53,7 @@ class AuditStore:
                     audit_id TEXT NOT NULL,
                     name TEXT NOT NULL,
                     content TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
                     PRIMARY KEY (audit_id, name)
                 );
                 CREATE TABLE IF NOT EXISTS qa_messages (
@@ -141,13 +142,14 @@ class AuditStore:
             )
 
     def save_report(self, audit_id: str, name: str, content: str) -> None:
+        now = _now()
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO reports (audit_id, name, content) VALUES (?, ?, ?)
-                ON CONFLICT(audit_id, name) DO UPDATE SET content = excluded.content
+                INSERT INTO reports (audit_id, name, content, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT(audit_id, name) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at
                 """,
-                (audit_id, name, content),
+                (audit_id, name, content, now),
             )
 
     def add_qa_message(

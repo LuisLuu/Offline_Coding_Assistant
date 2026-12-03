@@ -7,6 +7,8 @@ from app.stage0.filters import iter_project_files
 from app.stage0.manifest import parse_manifests
 from app.stage0.ast_mapper import map_js_ts_files
 from app.stage0.route_resolver import resolve_express_routes
+from app.stage0.syntax_checker import check_syntax_and_blockers
+from app.stage0.fact_sheet import build_repo_fact_sheet
 from app.stage0.sql_mapper import map_sql_files
 from app.stage0.scanners import run_security_scanners
 
@@ -35,6 +37,8 @@ class Stage0ReconRunner:
             manifest=manifest,
             ast_files=ast_files,
             resolved_endpoints=resolved_endpoints,
+            runtime_blockers=check_syntax_and_blockers(root, files),
+            fact_sheet=build_repo_fact_sheet(root, files),
             repo_map_text=repo_map_text,
             sql_map=sql_map,
             security_findings=findings,

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 import json
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -53,6 +54,36 @@ class Stage1ScoutRunner:
             if len(ordered) >= limit:
                 break
         return ordered
+
+
+    def _read_one_hop_imports(self, repo_root: Path, rel_path: str, code: str) -> str:
+        rel_imports = re.findall(r"""(?:from\s+|require\(\s*)['"](\.\.?/[^'"]+)['"]""", code)
+        if not rel_imports:
+            return ""
+        base_dir = (repo_root / rel_path).parent
+        chunks: list[str] = []
+        seen: set[str] = set()
+        for imp in rel_imports[:4]:
+            for cand in (
+                base_dir / imp,
+                base_dir / f"{imp}.js",
+                base_dir / f"{imp}.ts",
+                base_dir / f"{imp}.mjs",
+                base_dir / imp / "index.js",
+                base_dir / imp / "index.ts",
+            ):
+                if cand.is_file():
+                    try:
+                        crel = cand.resolve().relative_to(repo_root.resolve()).as_posix()
+                    except Exception:
+                        continue
+                    if crel in seen:
+                        break
+                    seen.add(crel)
+                    snippet = cand.read_text(encoding="utf-8", errors="ignore")[:1200]
+                    chunks.append(f"[1-HOP IMPORT: {crel}]\n{snippet}")
+                    break
+        return "\n\n".join(chunks)
 
     def _read_with_guardrail(self, fp: Path, max_chars: int = 6500) -> tuple[str, bool]:
         full = fp.read_text(encoding="utf-8", errors="ignore")

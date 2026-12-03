@@ -8,9 +8,14 @@ from app.llm.client import LocalLLMClient
 
 REPORT_SPECS = [
     ("START_HERE.md",
-     "Write START_HERE.md: exact local setup steps for BOTH backend and frontend (check file_inventory!), "
-     "required .env variables (never invent fake values), database/Docker boot order, exact npm scripts, "
-     "and exact curl/API test commands using ONLY paths from resolved_endpoints."),
+     "Write a well-rounded developer onboarding guide named START_HERE.md covering both the big picture and local startup. "
+     "Do NOT dump raw file lists or random code snippets with vague titles. "
+     "Use these exact sections in order:\n"
+     "## 1. Project Overview & MVP (what the product does, core user flows/MVP features, and full tech stack across frontend, backend, database, and external services)\n"
+     "## 2. Project Layout & Key Entry Points (concise table of top-level folders and the 4-6 most important files to read first)\n"
+     "## 3. Prerequisites & Environment Variables (.env) (required runtimes/services + table of required env var names and where they are read; never invent real secrets)\n"
+     "## 4. How to Start Locally (Step-by-Step) (numbered copy-paste commands: DB/Docker boot order, exact `cd` directory + `npm install` + exact `npm run ...` scripts from manifest for BOTH backend and frontend, plus local URLs/ports)\n"
+     "## 5. Quick Smoke Tests & Next Steps (2-3 exact `curl` checks using ONLY real paths from `resolved_endpoints`, plus brief pointers to ARCHITECTURE.md, SECURITY.md, and IMPROVEMENTS.md)"),
     ("ARCHITECTURE.md",
      "Write ARCHITECTURE.md: include a clean Mermaid diagram (```mermaid ... ```), full-stack breakdown "
      "(explicitly cover both client/frontend and server/backend files present in file_inventory), "
@@ -58,6 +63,8 @@ class Stage2ArchitectRunner:
 
     def _build_context_pack(self, dossier: ProjectDossier, scout: ScoutOutput) -> str:
         compact = {
+            "VERIFIED_RUNTIME_BLOCKERS": dossier.runtime_blockers[:30],
+            "REPO_FACT_SHEET": dossier.fact_sheet,
             "file_inventory": dossier.file_inventory[:200],
             "manifest": dossier.manifest.model_dump(),
             "files_by_extension": dossier.files_by_extension,
@@ -68,7 +75,7 @@ class Stage2ArchitectRunner:
             "scout_triage": scout.scanner_triage,
             "repo_map": dossier.repo_map_text[:4500],
         }
-        return json.dumps(compact, indent=2)[:24000]
+        return json.dumps(compact, separators=(",", ":"))[:18000]
 
     async def run(
         self,
@@ -94,10 +101,14 @@ class Stage2ArchitectRunner:
                     "2. NEVER claim a file, frontend, or route is missing if it appears in `file_inventory`, `resolved_endpoints`, or `repo_map`.\n"
                     "3. Check `sql_map.tables[].column_types` and `sql_map.anti_patterns` for runtime SQL type bugs.\n"
                     "4. For any auth/CORS/cookie security recommendation, perform a full blast-radius check across middlewares, package.json, and localhost HTTP dev.\n"
+                    "5. PUBLIC AUTH INVARIANT: Never flag /login, /register, /logout, /health, or OAuth callbacks for missing auth middleware; audit them for rate limiting, hashing, and input validation instead.\n"
+                    "6. TEMPLATE FILE INVARIANT: Empty/placeholder values in *.example/*.sample files are proper security hygiene - only flag keys in REPO_FACT_SHEET.undocumented_env_vars.\n"
+                    "7. GUARD-FIRST SEVERITY: Always inspect surrounding NODE_ENV, feature flags, or upstream middleware before assigning Critical/High severity.\n"
+                    "8. SPLIT SCHEMA & UNVERIFIED ESCAPE HATCH: Strictly separate (a) Verified Runtime/Build Blockers (ONLY items from VERIFIED_RUNTIME_BLOCKERS or confirmed broken imports/missing required env vars), (b) Production Security & Hardening (does NOT prevent local startup), and (c) Unverified / Needs Callee Inspection (if a route delegates to an uninspected service file, mark it Unverified instead of asserting a High/Critical bug).\n"
                     "Output clean Markdown."
                     + pref_block
                 ),
-                user=f"{instruction}\n\n=== PROJECT DOSSIER & SCOUT SUMMARIES ===\n{context_pack}",
+                user=f"=== PROJECT DOSSIER & SCOUT SUMMARIES ===\n{context_pack}\n\n=== YOUR TASK ===\n{instruction}",
                 max_tokens=2048,
                 temperature=0.2,
             )
@@ -140,6 +151,8 @@ class Stage2ArchitectRunner:
                     snippets.append(f"--- {rel} ---\n{fp.read_text(encoding='utf-8', errors='ignore')[:5000]}")
 
         context = (
+            f"VERIFIED RUNTIME BLOCKERS (DETERMINISTIC):\n{json.dumps(dossier_dict.get('runtime_blockers', [])[:30])}\n\n"
+            f"REPO FACT SHEET (NON-EVICTABLE):\n{json.dumps(dossier_dict.get('fact_sheet', {}))}\n\n"
             f"FILE INVENTORY:\n{json.dumps(dossier_dict.get('file_inventory', [])[:150])}\n\n"
             f"RESOLVED ENDPOINTS:\n{json.dumps(dossier_dict.get('resolved_endpoints', [])[:60], indent=1)[:3500]}\n\n"
             f"SQL TABLES (WITH COLUMN TYPES):\n{json.dumps(dossier_dict.get('sql_map', {}), indent=1)[:3500]}\n\n"
@@ -149,7 +162,7 @@ class Stage2ArchitectRunner:
         system = (
             "You are a read-only senior engineer answering follow-up questions about an audited codebase. "
             "Use exact resolved endpoint URLs, exact file paths from FILE INVENTORY, and exact SQL column types. "
-            "Never claim code is missing if it appears in FILE INVENTORY or RESOLVED ENDPOINTS."
+            "Never claim code/migrations/scripts are missing if they appear in REPO FACT SHEET, FILE INVENTORY, or RESOLVED ENDPOINTS. ""Strictly separate (a) Verified Runtime Blockers (only deterministic syntax/merge/broken-import issues) from (b) Production Hardening. ""Never flag /login, /register, /health for missing auth middleware or .env.example for placeholder values. ""If a route delegates to an uninspected service file, mark it Unverified / Needs Callee Inspection."
         )
         user = f"Context:\n{context}\n\nQuestion: {question}"
         return system, user, referenced_files

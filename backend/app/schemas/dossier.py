@@ -74,6 +74,8 @@ class ProjectDossier(BaseModel):
     manifest: ManifestInfo = Field(default_factory=ManifestInfo)
     ast_files: list[FileAstSummary] = Field(default_factory=list)
     resolved_endpoints: list[ResolvedEndpoint] = Field(default_factory=list)
+    runtime_blockers: list[dict] = Field(default_factory=list)
+    fact_sheet: dict = Field(default_factory=dict)
     repo_map_text: str = ""
     sql_map: SqlMap = Field(default_factory=SqlMap)
     security_findings: list[SecurityFinding] = Field(default_factory=list)
