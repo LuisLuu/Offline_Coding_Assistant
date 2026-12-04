@@ -69,7 +69,8 @@ class AuditPipeline:
                 return
 
             # --- Stage 1 (Fast GPU Scout -> Unload) ---
-            await self._emit(audit_id, "stage1_start", "Stage 1: Loading Fast GPU Scout (Qwen3.5-9B)...")
+            scout_label = f"External API ({self.llm._resolve_model('scout')})" if self.llm.is_external else "Local Scout"
+            await self._emit(audit_id, "stage1_start", f"Stage 1: Running {scout_label}...")
             scout = await self.stage1.run(
                 repo_path, dossier,
                 on_progress=lambda msg: self._emit(audit_id, "stage1_progress", msg),
@@ -78,7 +79,8 @@ class AuditPipeline:
             await self._emit(audit_id, "stage1_done", f"Stage 1 complete ({len(scout.module_summaries)} modules summarized, Scout unloaded).")
 
             # --- Stage 2 (Deep MoE Architect) ---
-            await self._emit(audit_id, "stage2_start", "Stage 2: Loading Deep MoE Architect (Qwen3-Coder-30B-A3B)...")
+            arch_label = f"External API ({self.llm._resolve_model('architect')})" if self.llm.is_external else "Local Architect"
+            await self._emit(audit_id, "stage2_start", f"Stage 2: Running {arch_label}...")
 
             async def save_rep(name: str, md: str) -> None:
                 self.store.save_report(audit_id, name, md)
@@ -93,7 +95,8 @@ class AuditPipeline:
                 selected_reports=selected_reports,
             )
             self.store.update_audit(audit_id, status="completed", stage="done")
-            await self._emit(audit_id, "done", "Audit complete! All 4 engineering reports are ready.")
+            rep_count = len(selected_reports) if selected_reports is not None else 4
+            await self._emit(audit_id, "done", f"Audit complete! {rep_count} report(s) generated.")
         except Exception as exc:
             self.store.update_audit(audit_id, status="failed", error=str(exc))
             await self._emit(audit_id, "error", f"Pipeline failed: {exc}")

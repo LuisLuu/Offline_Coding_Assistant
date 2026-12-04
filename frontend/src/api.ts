@@ -183,6 +183,7 @@ export interface LLMConfig {
   provider_preset: "ollama" | "gemini" | "openai" | "openrouter" | "custom";
   base_url: string;
   api_key: string;
+  provider_keys?: Record<string, string>;
   scout_model: string;
   architect_model: string;
 }

@@ -817,6 +817,7 @@ class LLMConfigRequest(BaseModel):
     provider_preset: str = "ollama"
     base_url: str = "http://127.0.0.1:11434/v1"
     api_key: str = ""
+    provider_keys: dict[str, str] = {}
     scout_model: str = "qwen2.5-coder:7b"
     architect_model: str = "qwen2.5-coder:7b"
 
@@ -828,7 +829,11 @@ async def get_llm_config() -> dict[str, Any]:
 
 @app.put("/api/system/llm-config")
 async def save_llm_config(req: LLMConfigRequest) -> dict[str, Any]:
-    return store.save_llm_config(req.model_dump())
+    d = req.model_dump()
+    pkeys = dict(d.get("provider_keys") or {})
+    pkeys[d["provider_preset"]] = d.get("api_key", "")
+    d["provider_keys"] = pkeys
+    return store.save_llm_config(d)
 
 
 @app.post("/api/system/llm-config/test")

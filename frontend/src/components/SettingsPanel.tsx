@@ -29,13 +29,18 @@ export function SettingsPanel() {
 
   function applyPreset(key: LLMConfig["provider_preset"]) {
     const p = PRESETS[key];
-    setLlm((prev) => ({
-      ...prev,
-      provider_preset: key,
-      base_url: p.base_url || prev.base_url,
-      scout_model: p.scout || prev.scout_model,
-      architect_model: p.architect || prev.architect_model,
-    }));
+    setLlm((prev) => {
+      const pkeys = { ...(prev.provider_keys || {}), [prev.provider_preset]: prev.api_key };
+      return {
+        ...prev,
+        provider_preset: key,
+        provider_keys: pkeys,
+        api_key: key === "ollama" ? "" : (pkeys[key] || ""),
+        base_url: p.base_url || (key === "custom" ? "" : prev.base_url),
+        scout_model: p.scout || prev.scout_model,
+        architect_model: p.architect || prev.architect_model,
+      };
+    });
   }
 
   async function handleSaveLLM(e: React.FormEvent) {
@@ -128,8 +133,8 @@ export function SettingsPanel() {
                 <input value={llm.base_url} onChange={(e) => setLlm({ ...llm, base_url: e.target.value })} placeholder="https://api.openai.com/v1" className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-slate-800" />
               </div>
               <div>
-                <label className="font-medium text-slate-600">API Key (leave blank for local Ollama)</label>
-                <input type="password" value={llm.api_key} onChange={(e) => setLlm({ ...llm, api_key: e.target.value })} placeholder="sk-... / AIza..." className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-slate-800" />
+                <label className="font-medium text-slate-600">{llm.provider_preset === "ollama" ? "API Key (not needed for local Ollama)" : `${PRESETS[llm.provider_preset]?.label || "Provider"} API Key`}</label>
+                <input type="password" value={llm.api_key} onChange={(e) => setLlm({ ...llm, api_key: e.target.value, provider_keys: { ...(llm.provider_keys || {}), [llm.provider_preset]: e.target.value } })} placeholder="sk-... / AIza..." className="mt-1 w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 font-mono text-slate-800" />
               </div>
               <div>
                 <label className="font-medium text-slate-600">Fast Model (Stage 1 Scout)</label>

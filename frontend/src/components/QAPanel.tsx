@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Send, Square, FileCode2, Loader2, BrainCircuit, ChevronDown, ChevronRight, Paperclip, X, ImagePlus, FileText } from "lucide-react";
-import { API_BASE, getAudit } from "../api";
+import { API_BASE, getLLMConfig, LLMConfig, saveLLMConfig, getAudit } from "../api";
 import { MarkdownView } from "./MarkdownView";
 
 interface Msg {
@@ -26,6 +26,8 @@ export function QAPanel({ auditId, pipelineRunning, expanded }: { auditId: strin
   const [uploading, setUploading] = useState(false);
   const [input, setInput] = useState("");
   const [model, setModel] = useState<"architect" | "scout">("architect");
+  const [llmCfg, setLlmCfg] = useState<LLMConfig | null>(null);
+  useEffect(() => { getLLMConfig().then(setLlmCfg).catch(() => {}); }, []);
   const [loading, setLoading] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [openLogs, setOpenLogs] = useState<Record<number, boolean>>({});
@@ -191,14 +193,14 @@ export function QAPanel({ auditId, pipelineRunning, expanded }: { auditId: strin
       <div className="px-4 py-3 bg-indigo-50/60 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="font-semibold text-indigo-900">Read-Only Repo Q&amp;A (Code + PDFs + Vision)</span>
         <div className="flex items-center gap-2">
-          <span className="text-slate-500">Model:</span>
+          <span className="text-slate-500">{llmCfg && (<button type="button" title="Click to switch between Local llama.cpp and BYOK API" onClick={async () => { const next = { ...llmCfg, mode: (llmCfg.mode === "external" ? "local" : "external") as "local" | "external" }; setLlmCfg(await saveLLMConfig(next)); }} className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border mr-1.5 cursor-pointer transition ${llmCfg.mode === "external" ? "bg-amber-50 hover:bg-amber-100 text-amber-700 border-amber-200" : "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200"}`}>{llmCfg.mode === "external" ? `BYOK: ${llmCfg.provider_preset} (Switch to Local)` : "100% Local (Switch to API)"}</button>)}Model:</span>
           <select
             value={model}
             onChange={(e) => setModel(e.target.value as "architect" | "scout")}
             className="bg-white border border-indigo-200 rounded-lg px-2.5 py-1 text-slate-700"
           >
-            <option value="architect">Architect (30B MoE — Code &amp; PDFs)</option>
-            <option value="scout">Scout (9B GPU — Vision + Reasoning)</option>
+            <option value="architect">{llmCfg?.mode === "external" ? `Deep: ${llmCfg.architect_model} (${llmCfg.provider_preset})` : "Architect (Local Deep Model)"}</option>
+            <option value="scout">{llmCfg?.mode === "external" ? `Fast: ${llmCfg.scout_model} (${llmCfg.provider_preset})` : "Scout (Local Fast Model)"}</option>
           </select>
         </div>
       </div>

@@ -77,7 +77,7 @@ export function App() {
     es.onerror = () => { es.close(); setBusy(false); };
   }
 
-  async function handleUpload(files: FilteredFile[]) {
+  async function handleUpload(files: FilteredFile[], selectedReports: string[] = []) {
     setError("");
     try {
       const { audit_id } = await startUploadAudit(files, selectedReports);
@@ -468,12 +468,32 @@ export function App() {
             {!["Q&A", "DOSSIER", "FILES", "SQL", "FINDINGS", "STACK"].includes(tab) && (
               <div className="p-6 rounded-2xl bg-white/90 border border-indigo-100 min-h-[55vh] shadow-xs">
                 {active.reports?.[tab] ? (
-                  <MarkdownView content={active.reports[tab]} />
-                ) : (
-                  <p className="text-sm text-slate-400">
-                    {busy ? `Waiting for Architect to generate ${tab}...` : `${tab} not generated yet.`}
-                  </p>
-                )}
+                    <>
+                      <div className="flex justify-end mb-2">
+                        <button
+                          disabled={genReportBusy !== null}
+                          onClick={() => handleGenerateSingleReport(tab)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                        >
+                          {genReportBusy === tab ? `Regenerating ${tab}...` : `Regenerate ${tab}`}
+                        </button>
+                      </div>
+                      <MarkdownView content={active.reports[tab]} />
+                    </>
+                  ) : busy ? (
+                    <p className="text-sm text-slate-400">{`Waiting for Architect to generate ${tab}...`}</p>
+                  ) : (
+                    <div className="text-center py-10 space-y-3">
+                      <p className="text-sm text-slate-500">{tab} has not been generated yet.</p>
+                      <button
+                        disabled={genReportBusy !== null}
+                        onClick={() => handleGenerateSingleReport(tab)}
+                        className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        {genReportBusy === tab ? `Generating ${tab}...` : `Generate ${tab} Now`}
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
           </div>

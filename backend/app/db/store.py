@@ -312,6 +312,7 @@ class AuditStore:
             "provider_preset": "ollama",
             "base_url": "http://127.0.0.1:11434/v1",
             "api_key": "",
+            "provider_keys": {},
             "scout_model": "qwen2.5-coder:7b",
             "architect_model": "qwen2.5-coder:7b",
         }
@@ -320,7 +321,14 @@ class AuditStore:
         if not row:
             return defaults
         try:
-            return {**defaults, **json.loads(row["value"])}
+            data = {**defaults, **json.loads(row["value"])}
+            pkeys = dict(data.get("provider_keys") or {})
+            preset = data.get("provider_preset", "ollama")
+            if data.get("api_key") and preset not in pkeys:
+                pkeys[preset] = data["api_key"]
+            data["provider_keys"] = pkeys
+            data["api_key"] = pkeys.get(preset, "")
+            return data
         except Exception:
             return defaults
 
