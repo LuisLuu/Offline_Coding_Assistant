@@ -6,9 +6,10 @@ import {
 } from "lucide-react";
 import {
   API_BASE, AuditDetail, AuditSummary, deleteAudit, getAudit,
-  getVitals, listAudits, renameAudit, rerunAudit, startUploadAudit
+  generateReport, getVitals, listAudits, renameAudit, rerunAudit, startUploadAudit, syncAuditFiles
 } from "./api";
 import { DropZone } from "./components/DropZone";
+import { filterFileList } from "./utils/folderFilter";
 import { MarkdownView } from "./components/MarkdownView";
 import { QAPanel } from "./components/QAPanel";
 import { VitalsPanel } from "./components/VitalsPanel";
@@ -26,6 +27,8 @@ export function App() {
   const [view, setView] = useState<"dropzone" | "audit" | "vitals" | "onboarding" | "guide" | "settings">("dropzone");
   const [tab, setTab] = useState<string>("START_HERE.md");
   const [headerCollapsed, setHeaderCollapsed] = useState(false);
+  const [genReportBusy, setGenReportBusy] = useState<string | null>(null);
+  const [syncMsg, setSyncMsg] = useState<string>("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [logs, setLogs] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,7 +80,8 @@ export function App() {
   async function handleUpload(files: FilteredFile[]) {
     setError("");
     try {
-      const { audit_id } = await startUploadAudit(files);
+      const { audit_id } = await startUploadAudit(files, selectedReports);
+      if (selectedReports.length === 0) { setTab("Q&A"); setHeaderCollapsed(true); }
       setActive(await getAudit(audit_id));
       setView("audit");
       setTab("START_HERE.md");
@@ -107,6 +111,35 @@ export function App() {
       setView("dropzone");
     }
     refreshList();
+  }
+
+  
+  async function handleGenerateSingleReport(reportName: string) {
+    if (!active) return;
+    setGenReportBusy(reportName);
+    try {
+      await generateReport(active.id, reportName);
+      setActive(await getAudit(active.id));
+    } catch (e: any) {
+      alert(e?.message || "Failed to generate report");
+    } finally {
+      setGenReportBusy(null);
+    }
+  }
+
+  async function handleSyncFolder(fileList: FileList | null) {
+    if (!active || !fileList) return;
+    const kept = filterFileList(fileList);
+    if (!kept.length) return;
+    setSyncMsg("Syncing updated files...");
+    try {
+      const res = await syncAuditFiles(active.id, kept);
+      setActive(await getAudit(active.id));
+      setSyncMsg(`Synced ${res.files_indexed} files in ${res.duration_seconds}s (Q&A updated!)`);
+      setTimeout(() => setSyncMsg(""), 4000);
+    } catch (e: any) {
+      setSyncMsg(`Sync failed: ${e?.message || e}`);
+    }
   }
 
   async function handleRerun(id: string) {
@@ -297,6 +330,10 @@ export function App() {
                     >
                       <RotateCw className="w-3.5 h-3.5" /> Re-run
                     </button>
+                    <label className="px-3 py-1.5 text-xs font-medium rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center gap-1.5 cursor-pointer transition">
+                      Sync Files
+                      <input type="file" className="hidden" {...({ webkitdirectory: "", directory: "" } as any)} onChange={(e) => handleSyncFolder(e.target.files)} />
+                    </label>
                     <a
                       href={`${API_BASE}/api/audits/${active.id}/export`}
                       className="px-3 py-2 rounded-xl bg-white hover:bg-indigo-50 border border-indigo-200 text-xs font-medium text-indigo-700 flex items-center gap-1.5 shadow-2xs"
@@ -415,6 +452,7 @@ export function App() {
 
             {/* Tab Content */}
             <div className={tab === "Q&A" ? "" : "hidden"}>
+              {active.dossier && (<div className="mb-3 px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex flex-wrap items-center justify-between gap-2"><span><strong>Ready to chat now:</strong> Indexed {active.dossier.total_files_indexed} files &amp; {active.dossier.sql_map?.tables?.length || 0} SQL tables.{syncMsg ? ` - ${syncMsg}` : ""}</span><span className="text-emerald-600">Use Sync Files above anytime you edit your project.</span></div>)}
               <QAPanel key={active.id} auditId={active.id} pipelineRunning={busy} expanded={headerCollapsed} />
             </div>
             {tab === "DOSSIER" && (

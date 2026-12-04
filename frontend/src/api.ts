@@ -116,11 +116,12 @@ export async function startLocalAudit(repoPath: string): Promise<{ audit_id: str
   return r.json();
 }
 
-export async function startUploadAudit(files: { file: File; relPath: string }[]): Promise<{ audit_id: string }> {
+export async function startUploadAudit(files: { file: File; relPath: string }[], selectedReports: string[] = []): Promise<{ audit_id: string }> {
   const fd = new FormData();
   for (const item of files) {
     fd.append("files", item.file, item.relPath);
   }
+  fd.append("reports", selectedReports.join(","));
   const r = await fetch(`${API_BASE}/api/audits/upload`, { method: "POST", body: fd });
   if (!r.ok) throw new Error(await r.text());
   return r.json();
@@ -175,5 +176,56 @@ export async function restartRouter(): Promise<{ ok: boolean; router: any }> {
     try { msg = JSON.parse(msg).detail || msg; } catch {}
     throw new Error(msg);
   }
+  return r.json();
+}
+export interface LLMConfig {
+  mode: "local" | "external";
+  provider_preset: "ollama" | "gemini" | "openai" | "openrouter" | "custom";
+  base_url: string;
+  api_key: string;
+  scout_model: string;
+  architect_model: string;
+}
+
+export async function getLLMConfig(): Promise<LLMConfig> {
+  const r = await fetch(`${API_BASE}/api/system/llm-config`);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function saveLLMConfig(cfg: LLMConfig): Promise<LLMConfig> {
+  const r = await fetch(`${API_BASE}/api/system/llm-config`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cfg),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function testLLMConfig(cfg: LLMConfig): Promise<{ ok: boolean; latency_ms: number; reply: string; error: string | null }> {
+  const r = await fetch(`${API_BASE}/api/system/llm-config/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cfg),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+export async function generateReport(id: string, reportName: string): Promise<{ ok: boolean; content: string }> {
+  const r = await fetch(`${API_BASE}/api/audits/${id}/generate-report`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ report_name: reportName }),
+  });
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+export async function syncAuditFiles(id: string, files: { file: File; relPath: string }[]): Promise<{ ok: boolean; files_indexed: number; duration_seconds: number }> {
+  const fd = new FormData();
+  for (const item of files) fd.append("files", item.file, item.relPath);
+  const r = await fetch(`${API_BASE}/api/audits/${id}/sync`, { method: "POST", body: fd });
+  if (!r.ok) throw new Error(await r.text());
   return r.json();
 }

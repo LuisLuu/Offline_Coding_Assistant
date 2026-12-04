@@ -305,3 +305,31 @@ class AuditStore:
             conn.execute(
                 "DELETE FROM attachments WHERE id = ? AND audit_id = ?", (att_id, audit_id)
             )
+
+    def get_llm_config(self) -> dict[str, Any]:
+        defaults = {
+            "mode": "local",
+            "provider_preset": "ollama",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "api_key": "",
+            "scout_model": "qwen2.5-coder:7b",
+            "architect_model": "qwen2.5-coder:7b",
+        }
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = 'llm_config'").fetchone()
+        if not row:
+            return defaults
+        try:
+            return {**defaults, **json.loads(row["value"])}
+        except Exception:
+            return defaults
+
+    def save_llm_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        merged = {**self.get_llm_config(), **cfg}
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('llm_config', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps(merged),),
+            )
+        return merged

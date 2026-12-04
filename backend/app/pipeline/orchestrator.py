@@ -42,7 +42,10 @@ class AuditPipeline:
         finally:
             self._queues.get(audit_id, []).remove(q)
 
-    async def run_audit(self, audit_id: str, repo_path: Path) -> None:
+    async def run_audit(self, audit_id: str, repo_path: Path, selected_reports: list[str] | None = None) -> None:
+        self.llm = LocalLLMClient.from_store(self.store)
+        self.stage1.llm = self.llm
+        self.stage2.llm = self.llm
         out_dir = WORKSPACES_DIR / audit_id / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -59,6 +62,11 @@ class AuditPipeline:
                 audit_id, "stage0_done",
                 f"Stage 0 complete in {dossier.duration_seconds}s ({dossier.total_files_indexed} files, {len(dossier.security_findings)} findings).",
             )
+
+            if selected_reports is not None and len(selected_reports) == 0:
+                self.store.update_audit(audit_id, status="completed", stage="done")
+                await self._emit(audit_id, "done", "Project indexed! Q&A is ready now - generate any Markdown report on demand from its tab.")
+                return
 
             # --- Stage 1 (Fast GPU Scout -> Unload) ---
             await self._emit(audit_id, "stage1_start", "Stage 1: Loading Fast GPU Scout (Qwen3.5-9B)...")
@@ -81,9 +89,56 @@ class AuditPipeline:
                 dossier, scout,
                 on_report=save_rep,
                 on_progress=lambda msg: self._emit(audit_id, "stage2_progress", msg),
+                preferences=self.store.get_preferences(),
+                selected_reports=selected_reports,
             )
             self.store.update_audit(audit_id, status="completed", stage="done")
             await self._emit(audit_id, "done", "Audit complete! All 4 engineering reports are ready.")
         except Exception as exc:
             self.store.update_audit(audit_id, status="failed", error=str(exc))
             await self._emit(audit_id, "error", f"Pipeline failed: {exc}")
+
+    async def generate_single_report(self, audit_id: str, report_name: str) -> str:
+        from app.schemas.dossier import ProjectDossier
+        from app.stage1.scout import ScoutOutput
+
+        audit = self.store.get_audit(audit_id)
+        if not audit or not audit.get("dossier"):
+            raise ValueError("Audit dossier not ready")
+        repo_path = Path(audit["repo_path"])
+        dossier = ProjectDossier.model_validate(audit["dossier"])
+
+        self.llm = LocalLLMClient.from_store(self.store)
+        self.stage1.llm = self.llm
+        self.stage2.llm = self.llm
+
+        if audit.get("scout"):
+            scout = ScoutOutput.model_validate(audit["scout"])
+        else:
+            scout = await self.stage1.run(repo_path, dossier)
+            self.store.update_audit(audit_id, scout_json=scout.model_dump_json())
+
+        out_dir = WORKSPACES_DIR / audit_id / "reports"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        res = await self.stage2.run(
+            dossier,
+            scout,
+            preferences=self.store.get_preferences(),
+            selected_reports=[report_name],
+        )
+        md = res.get(report_name, "")
+        self.store.save_report(audit_id, report_name, md)
+        (out_dir / report_name).write_text(md, encoding="utf-8")
+        return md
+
+    async def sync_stage0(self, audit_id: str, repo_path: Path) -> dict[str, Any]:
+        out_dir = WORKSPACES_DIR / audit_id / "reports"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dossier = await asyncio.to_thread(self.stage0.run, repo_path, out_dir / "project_dossier.json")
+        self.store.update_audit(audit_id, dossier_json=dossier.model_dump_json())
+        return {
+            "ok": True,
+            "files_indexed": dossier.total_files_indexed,
+            "runtime_blockers": len(getattr(dossier, "runtime_blockers", []) or []),
+            "duration_seconds": dossier.duration_seconds,
+        }

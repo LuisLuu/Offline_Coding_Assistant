@@ -23,7 +23,6 @@ if ($Action -eq "stop") {
   exit 0
 }
 
-# Clean any stale listeners first
 Stop-ByPort @(8081, 8000, 5173)
 Start-Sleep -Milliseconds 500
 
@@ -59,15 +58,25 @@ if (Test-Path $pyExe) {
     -RedirectStandardError (Join-Path $LogsDir "backend.err.log")
 }
 
-# 3. Start Vite frontend
-$npmCmd = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
-if (-not $npmCmd) { $npmCmd = "npm.cmd" }
-Start-Process -FilePath $npmCmd `
-  -ArgumentList "run dev -- --host 127.0.0.1 --port 5173" `
-  -WorkingDirectory (Join-Path $Root "frontend") `
-  -WindowStyle Hidden `
-  -RedirectStandardOutput (Join-Path $LogsDir "frontend.log") `
-  -RedirectStandardError (Join-Path $LogsDir "frontend.err.log")
+# 3. Start Vite frontend directly via node.exe (avoids hidden npm.cmd wrapper failures)
+$feDir = Join-Path $Root "frontend"
+$nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+$viteJs = Join-Path $feDir "node_modules\vite\bin\vite.js"
+if ($nodeExe -and (Test-Path $viteJs)) {
+  Start-Process -FilePath $nodeExe `
+    -ArgumentList "`"$viteJs`" --host 127.0.0.1 --port 5173" `
+    -WorkingDirectory $feDir `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $LogsDir "frontend.log") `
+    -RedirectStandardError (Join-Path $LogsDir "frontend.err.log")
+} else {
+  Start-Process -FilePath "cmd.exe" `
+    -ArgumentList "/c npm run dev -- --host 127.0.0.1 --port 5173" `
+    -WorkingDirectory $feDir `
+    -WindowStyle Hidden `
+    -RedirectStandardOutput (Join-Path $LogsDir "frontend.log") `
+    -RedirectStandardError (Join-Path $LogsDir "frontend.err.log")
+}
 
-Start-Sleep -Seconds 2
+Start-Sleep -Seconds 3
 Start-Process "http://127.0.0.1:5173"

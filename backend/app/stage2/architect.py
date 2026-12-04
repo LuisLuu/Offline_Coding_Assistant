@@ -84,14 +84,16 @@ class Stage2ArchitectRunner:
         on_report: Callable[[str, str], Awaitable[None]] | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
         preferences: dict | None = None,
+        selected_reports: list[str] | None = None,
     ) -> dict[str, str]:
         context_pack = self._build_context_pack(dossier, scout)
         reports: dict[str, str] = {}
         pref_block = self.format_preferences(preferences)
 
-        for idx, (filename, instruction) in enumerate(REPORT_SPECS, 1):
+        specs = [s for s in REPORT_SPECS if selected_reports is None or s[0] in selected_reports]
+        for idx, (filename, instruction) in enumerate(specs, 1):
             if on_progress:
-                await on_progress(f"Architect generating {filename} ({idx}/{len(REPORT_SPECS)})...")
+                await on_progress(f"Architect generating {filename} ({idx}/{len(specs)})...")
             md = await self.llm.chat(
                 model=self.model_id,
                 system=(

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -99,6 +99,23 @@ def _find_tool(exe_name: str) -> Path | None:
 
 
 async def _probe_router() -> dict[str, Any]:
+    cfg = store.get_llm_config()
+    if cfg.get("mode") == "external" and cfg.get("base_url"):
+        return {
+            "url": cfg["base_url"],
+            "online": True,
+            "mode": "external",
+            "provider": cfg.get("provider_preset", "custom"),
+            "models": [
+                {"id": f"scout -> {cfg.get('scout_model', '')}", "status": "external"},
+                {"id": f"architect -> {cfg.get('architect_model', '')}", "status": "external"},
+            ],
+            "error": None,
+        }
+    return await _probe_local_router()
+
+
+async def _probe_local_router() -> dict[str, Any]:
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             r = await client.get(f"{ROUTER_URL}/models")
@@ -393,7 +410,7 @@ async def get_system_vitals() -> dict[str, Any]:
 
 @app.post("/api/system/unload")
 async def unload_model(req: UnloadRequest) -> dict[str, Any]:
-    llm = LocalLLMClient(base_url=ROUTER_URL)
+    llm = LocalLLMClient.from_store(store)
     ok = await llm.unload_model(req.model)
     return {"ok": ok}
 
@@ -575,6 +592,7 @@ async def start_local_audit(
 async def start_upload_audit(
     background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
+    reports: str = Form(default=""),
 ) -> dict[str, str]:
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
@@ -614,7 +632,8 @@ async def start_upload_audit(
             dest.write_bytes(await f.read())
 
     store.create_audit(audit_id, str(target_dir), project_name)
-    background_tasks.add_task(orchestrator.run_audit, audit_id, target_dir)
+    selected = [r.strip() for r in reports.split(",") if r.strip()]
+    background_tasks.add_task(orchestrator.run_audit, audit_id, target_dir, selected)
     return {"audit_id": audit_id}
 
 
@@ -694,7 +713,7 @@ def _require_ready_audit(audit_id: str) -> dict[str, Any]:
 @app.post("/api/audits/{audit_id}/qa")
 async def ask_question(audit_id: str, req: QARequest) -> dict[str, Any]:
     audit = _require_ready_audit(audit_id)
-    llm = LocalLLMClient(base_url=ROUTER_URL)
+    llm = LocalLLMClient.from_store(store)
     runner = Stage2ArchitectRunner(llm, model_id=req.model or "architect")
     store.add_qa_message(audit_id, "user", req.question)
     try:
@@ -715,7 +734,7 @@ async def ask_question(audit_id: str, req: QARequest) -> dict[str, Any]:
 @app.post("/api/audits/{audit_id}/qa/stream")
 async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingResponse:
     audit = _require_ready_audit(audit_id)
-    llm = LocalLLMClient(base_url=ROUTER_URL)
+    llm = LocalLLMClient.from_store(store)
     model_id = req.model or "architect"
     runner = Stage2ArchitectRunner(llm, model_id=model_id)
     store.add_qa_message(audit_id, "user", req.question)
@@ -791,3 +810,78 @@ async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingRespons
             yield f"data: {json.dumps({'type': 'error', 'text': f'Error: {exc}'})}\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+class LLMConfigRequest(BaseModel):
+    mode: str = "local"
+    provider_preset: str = "ollama"
+    base_url: str = "http://127.0.0.1:11434/v1"
+    api_key: str = ""
+    scout_model: str = "qwen2.5-coder:7b"
+    architect_model: str = "qwen2.5-coder:7b"
+
+
+@app.get("/api/system/llm-config")
+async def get_llm_config() -> dict[str, Any]:
+    return store.get_llm_config()
+
+
+@app.put("/api/system/llm-config")
+async def save_llm_config(req: LLMConfigRequest) -> dict[str, Any]:
+    return store.save_llm_config(req.model_dump())
+
+
+@app.post("/api/system/llm-config/test")
+async def test_llm_config(req: LLMConfigRequest) -> dict[str, Any]:
+    import time
+    t0 = time.perf_counter()
+    if req.mode == "external":
+        client = LocalLLMClient(
+            base_url=req.base_url,
+            api_key=req.api_key,
+            is_external=True,
+            model_map={"architect": req.architect_model or req.scout_model},
+        )
+    else:
+        client = LocalLLMClient(base_url=ROUTER_URL, is_external=False)
+    try:
+        reply = await client.chat("architect", "Reply with OK only.", "Ping", max_tokens=16, temperature=0.0)
+        return {"ok": True, "latency_ms": round((time.perf_counter() - t0) * 1000), "reply": reply[:80], "error": None}
+    except Exception as exc:
+        return {"ok": False, "latency_ms": round((time.perf_counter() - t0) * 1000), "reply": "", "error": str(exc)}
+
+
+class GenerateReportRequest(BaseModel):
+    report_name: str
+
+
+@app.post("/api/audits/{audit_id}/generate-report")
+async def generate_single_report(audit_id: str, req: GenerateReportRequest) -> dict[str, Any]:
+    try:
+        md = await orchestrator.generate_single_report(audit_id, req.report_name)
+        return {"ok": True, "report_name": req.report_name, "content": md}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/audits/{audit_id}/sync")
+async def sync_audit_files(
+    audit_id: str,
+    files: list[UploadFile] = File(...),
+) -> dict[str, Any]:
+    audit = store.get_audit(audit_id)
+    if not audit:
+        raise HTTPException(status_code=404, detail="Audit not found")
+    target_dir = Path(audit["repo_path"])
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        rel_str = (f.filename or "file").replace("\\", "/").lstrip("/")
+        rel = Path(rel_str)
+        if ".." in rel.parts:
+            continue
+        dest = (target_dir / rel).resolve()
+        if not str(dest).startswith(str(target_dir.resolve())):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(await f.read())
+    return await orchestrator.sync_stage0(audit_id, target_dir)
