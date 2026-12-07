@@ -48,8 +48,13 @@ if ($llamaExe -and (Test-Path $modelsIni)) {
 }
 
 # 2. Start FastAPI backend
-$pyExe = Join-Path $Root "backend\.venv\Scripts\python.exe"
-if (Test-Path $pyExe) {
+# 2. Start FastAPI backend
+$pyExe = @(
+  (Join-Path $Root "backend\.venv\Scripts\python.exe"),
+  (Join-Path $Root ".venv\Scripts\python.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+if ($pyExe) {
   Start-Process -FilePath $pyExe `
     -ArgumentList "-m uvicorn app.main:app --host 127.0.0.1 --port 8000" `
     -WorkingDirectory (Join-Path $Root "backend") `

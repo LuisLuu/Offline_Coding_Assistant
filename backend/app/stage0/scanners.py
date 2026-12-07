@@ -1,13 +1,16 @@
 from __future__ import annotations
 import json, os, re, subprocess, tempfile
 from pathlib import Path
+from typing import Literal
 from app.schemas.dossier import SecurityFinding
+
+Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 
 APP_ROOT = Path(__file__).resolve().parents[3]
 TOOLS_DIR = APP_ROOT / "engine" / "tools"
 TRIVY_CACHE = APP_ROOT / "tmp" / "trivy-cache"
 
-STATIC_RULES = [
+STATIC_RULES: list[tuple[str, Severity, str, re.Pattern[str]]] = [
     ("SQLI_TEMPLATE", "HIGH", "Possible SQL injection via template literal",
      re.compile(r"\.(?:query|execute|raw)\s*\(\s*`[^`]*(?:SELECT|INSERT|UPDATE|DELETE)[^`]*\$\{", re.I)),
     ("SQLI_CONCAT", "HIGH", "Possible SQL injection via string concatenation",
@@ -20,9 +23,16 @@ STATIC_RULES = [
      re.compile(r"rejectUnauthorized\s*:\s*false")),
 ]
 
-def _norm_sev(s: str | None) -> str:
-    v = (s or "MEDIUM").upper()
-    return v if v in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"} else "MEDIUM"
+_SEV_MAP: dict[str, Severity] = {
+    "CRITICAL": "CRITICAL",
+    "HIGH": "HIGH",
+    "MEDIUM": "MEDIUM",
+    "LOW": "LOW",
+    "INFO": "INFO",
+}
+
+def _norm_sev(s: str | None) -> Severity:
+    return _SEV_MAP.get((s or "MEDIUM").upper(), "MEDIUM")
 
 def run_security_scanners(root: Path, files: list[Path]) -> tuple[list[SecurityFinding], list[str]]:
     findings: list[SecurityFinding] = []
@@ -67,7 +77,7 @@ def run_security_scanners(root: Path, files: list[Path]) -> tuple[list[SecurityF
         finally:
             rep_path.unlink(missing_ok=True)
     else:
-        warnings.append("gitleaks.exe not found in D:\\ai-office\\engine\\tools.")
+        warnings.append(f"gitleaks.exe not found in {TOOLS_DIR}.")
 
     # 3) Trivy (CVEs + Dockerfile/IaC misconfigs, cache strictly on D:)
     trivy = TOOLS_DIR / "trivy.exe"
@@ -100,6 +110,6 @@ def run_security_scanners(root: Path, files: list[Path]) -> tuple[list[SecurityF
         except Exception as exc:
             warnings.append(f"Trivy failed: {exc}")
     else:
-        warnings.append("trivy.exe not found in D:\\ai-office\\engine\\tools.")
+        warnings.append(f"trivy.exe not found in {TOOLS_DIR}.")
 
     return findings, warnings

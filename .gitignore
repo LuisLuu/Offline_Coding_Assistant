@@ -44,3 +44,8 @@ node_modules/
 !.env.example
 .DS_Store
 Thumbs.db
+
+# === Config Files (Keep folder, ignore files) ===
+config/models.ini
+diagnostic_report.txt
+refine_bundle.txt

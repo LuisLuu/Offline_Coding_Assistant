@@ -51,7 +51,10 @@ def _detect_cpu() -> dict:
 
 def _detect_gpus() -> list[dict]:
     cleaned: list[dict] = []
-    llama = Path(__file__).resolve().parents[3] / "engine" / "llama-cpp" / "llama-server.exe"
+    llama_dir = Path(__file__).resolve().parents[3] / "engine" / "llama-cpp"
+    llama = llama_dir / "llama-server.exe"
+    if not llama.is_file() and llama_dir.is_dir():
+        llama = next(llama_dir.rglob("llama-server.exe"), llama)
     if llama.is_file():
         try:
             proc = subprocess.run([str(llama), "--list-devices"], capture_output=True, text=True, timeout=6, check=False)
