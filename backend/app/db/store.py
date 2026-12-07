@@ -65,6 +65,15 @@ class AuditStore:
                     referenced_files TEXT DEFAULT '[]',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS qa_compactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    audit_id TEXT NOT NULL,
+                    episode_num INTEGER NOT NULL,
+                    from_msg_id INTEGER NOT NULL,
+                    to_msg_id INTEGER NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS app_settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -126,6 +135,7 @@ class AuditStore:
         with self._conn() as conn:
             conn.execute("DELETE FROM reports WHERE audit_id = ?", (audit_id,))
             conn.execute("DELETE FROM qa_messages WHERE audit_id = ?", (audit_id,))
+            conn.execute("DELETE FROM qa_compactions WHERE audit_id = ?", (audit_id,))
             conn.execute("DELETE FROM attachments WHERE audit_id = ?", (audit_id,))
             conn.execute("DELETE FROM audits WHERE id = ?", (audit_id,))
 
@@ -169,6 +179,56 @@ class AuditStore:
                 """,
                 (audit_id, role, content, reasoning or "", refs, _now()),
             )
+
+    def list_qa_compactions(self, audit_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT episode_num, from_msg_id, to_msg_id, summary_json, created_at
+                FROM qa_compactions WHERE audit_id = ? ORDER BY episode_num ASC
+                """,
+                (audit_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            try:
+                summary = json.loads(r["summary_json"])
+            except Exception:
+                summary = {}
+            out.append({
+                "episode_num": r["episode_num"],
+                "from_msg_id": r["from_msg_id"],
+                "to_msg_id": r["to_msg_id"],
+                "summary": summary,
+                "created_at": r["created_at"],
+            })
+        return out
+
+    def save_qa_compaction(
+        self, audit_id: str, episode_num: int, from_msg_id: int, to_msg_id: int, summary: dict[str, Any]
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO qa_compactions (audit_id, episode_num, from_msg_id, to_msg_id, summary_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (audit_id, episode_num, from_msg_id, to_msg_id, json.dumps(summary), _now()),
+            )
+
+    def list_uncompacted_qa(self, audit_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, role, content, created_at
+                FROM qa_messages
+                WHERE audit_id = ?
+                  AND id > COALESCE((SELECT MAX(to_msg_id) FROM qa_compactions WHERE audit_id = ?), 0)
+                ORDER BY id ASC
+                """,
+                (audit_id, audit_id),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def list_audits(self) -> list[dict[str, Any]]:
         with self._conn() as conn:

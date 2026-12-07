@@ -715,6 +715,9 @@ async def ask_question(audit_id: str, req: QARequest) -> dict[str, Any]:
     audit = _require_ready_audit(audit_id)
     llm = LocalLLMClient.from_store(store)
     runner = Stage2ArchitectRunner(llm, model_id=req.model or "architect")
+    import asyncio
+    from app.stage2.compactor import build_qa_memory, maybe_compact_qa
+    memory_block, recent_turns = build_qa_memory(store, audit_id)
     store.add_qa_message(audit_id, "user", req.question)
     try:
         answer, refs = await runner.answer_question(
@@ -733,10 +736,13 @@ async def ask_question(audit_id: str, req: QARequest) -> dict[str, Any]:
 
 @app.post("/api/audits/{audit_id}/qa/stream")
 async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingResponse:
+    import asyncio
+    from app.stage2.compactor import build_qa_memory, maybe_compact_qa
     audit = _require_ready_audit(audit_id)
     llm = LocalLLMClient.from_store(store)
     model_id = req.model or "architect"
     runner = Stage2ArchitectRunner(llm, model_id=model_id)
+    memory_block, recent_turns = build_qa_memory(store, audit_id)
     store.add_qa_message(audit_id, "user", req.question)
 
     attachments = [
@@ -764,7 +770,8 @@ async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingRespons
             if len(prep) == 3:
                 sys_prompt, usr_prompt, refs = prep
                 messages: list[dict[str, Any]] = [
-                    {"role": "system", "content": sys_prompt},
+                    {"role": "system", "content": sys_prompt + memory_block},
+                    *recent_turns,
                     {"role": "user", "content": usr_prompt},
                 ]
             else:
@@ -805,11 +812,21 @@ async def ask_question_stream(audit_id: str, req: QARequest) -> StreamingRespons
                 reasoning=full_reasoning,
                 referenced_files=refs,
             )
+            asyncio.create_task(maybe_compact_qa(store, audit_id, llm))
             yield f"data: {json.dumps({'type': 'done', 'answer': full_answer, 'reasoning': full_reasoning, 'referenced_files': refs})}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'text': f'Error: {exc}'})}\n\n"
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+@app.get("/api/audits/{audit_id}/qa/memory")
+def get_qa_memory(audit_id: str) -> dict[str, Any]:
+    _require_ready_audit(audit_id)
+    return {
+        "episodes": store.list_qa_compactions(audit_id),
+        "uncompacted_count": len(store.list_uncompacted_qa(audit_id)),
+    }
 
 
 class LLMConfigRequest(BaseModel):

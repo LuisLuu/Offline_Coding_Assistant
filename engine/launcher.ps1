@@ -61,6 +61,31 @@ if (Test-Path $pyExe) {
 # 3. Start Vite frontend directly via node.exe (avoids hidden npm.cmd wrapper failures)
 $feDir = Join-Path $Root "frontend"
 $nodeExe = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+if (-not $nodeExe) {
+  $nodeCandidates = @(
+    "$env:APPDATA\fnm\aliases\default\node.exe",
+    "$env:LOCALAPPDATA\fnm\aliases\default\node.exe",
+    "$env:USERPROFILE\.fnm\aliases\default\node.exe",
+    "C:\Program Files\nodejs\node.exe",
+    "$env:LOCALAPPDATA\Programs\nodejs\node.exe",
+    "$env:NVM_SYMLINK\node.exe",
+    "$env:USERPROFILE\.volta\bin\node.exe",
+    "$env:USERPROFILE\scoop\shims\node.exe"
+  )
+  foreach ($c in $nodeCandidates) {
+    if ($c -and (Test-Path $c)) { $nodeExe = $c; break }
+  }
+}
+if (-not $nodeExe) {
+  $fnmDirs = @("$env:APPDATA\fnm\node-versions", "$env:LOCALAPPDATA\fnm\node-versions", "$env:USERPROFILE\.fnm\node-versions")
+  foreach ($d in $fnmDirs) {
+    if (Test-Path $d) {
+      $hit = Get-ChildItem $d -Filter "node.exe" -Recurse -Depth 3 -EA SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+      if ($hit) { $nodeExe = $hit.FullName; break }
+    }
+  }
+}
 $viteJs = Join-Path $feDir "node_modules\vite\bin\vite.js"
 if ($nodeExe -and (Test-Path $viteJs)) {
   Start-Process -FilePath $nodeExe `
