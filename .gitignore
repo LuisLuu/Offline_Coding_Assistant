@@ -1,24 +1,30 @@
-# === LLM Weights & Downloaded Binaries (NEVER commit) ===
-models-active/
+# === LLM Weights & Downloaded Binaries (Keep folder, ignore files) ===
+/models-active/*
+!/models-active/.gitkeep
+/engine/llama-cpp/*
+!/engine/llama-cpp/.gitkeep
+/engine/tools/*
+!/engine/tools/.gitkeep
 *.gguf
 *.bin
-engine/llama-cpp/
-engine/tools/
 *.exe
 *.dll
 *.zip
 
-# === Local Data, Workspaces, Caches & Logs ===
-data/
+# === Local Data, Workspaces, Caches & Logs (Keep folder, ignore files) ===
+/data/*
+!/data/.gitkeep
+/workspaces/*
+!/workspaces/.gitkeep
+/tmp/*
+!/tmp/.gitkeep
+/logs/*
+!/logs/.gitkeep
 *.db
 *.db-wal
 *.db-shm
-workspaces/
-tmp/
-logs/
 
 # === Python Backend ===
-backend/.venv/
 .venv/
 venv/
 __pycache__/
@@ -27,17 +33,14 @@ __pycache__/
 .pytest_cache/
 
 # === React / Vite Frontend ===
-frontend/node_modules/
 node_modules/
-frontend/dist/
-dist/
+/frontend/dist/
 .vite/
 
 # === Secrets, Environment & OS/IDE ===
 .env
-.env.*
+.env.local
+.env.*.local
 !.env.example
-.vscode/
-.idea/
-Thumbs.db
 .DS_Store
+Thumbs.db
