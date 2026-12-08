@@ -1,0 +1,775 @@
+ast_mapper.py
+from __future__ import annotations
+from pathlib import Path
+from tree_sitter import Language, Parser
+import tree_sitter_javascript as tsjs
+import tree_sitter_typescript as tsts
+from app.schemas.dossier import FileAstSummary
+
+LANGS = {
+    ".js":  ("javascript", Language(tsjs.language())),
+    ".mjs": ("javascript", Language(tsjs.language())),
+    ".cjs": ("javascript", Language(tsjs.language())),
+    ".jsx": ("jsx",        Language(tsjs.language())),
+    ".ts":  ("typescript", Language(tsts.language_typescript())),
+    ".tsx": ("tsx",        Language(tsts.language_tsx())),
+}
+HTTP_METHODS = {"get", "post", "put", "patch", "delete", "all"}
+
+def _text(node, src: bytes) -> str:
+    return src[node.start_byte:node.end_byte].decode("utf-8", errors="ignore")
+
+def map_js_ts_files(root: Path, files: list[Path]) -> tuple[list[FileAstSummary], str]:
+    summaries: list[FileAstSummary] = []
+    map_lines: list[str] = []
+
+    for f in files:
+        ext = f.suffix.lower()
+        if ext not in LANGS:
+            continue
+        lang_name, lang = LANGS[ext]
+        src = f.read_bytes()
+        parser = Parser(lang)
+        tree = parser.parse(src)
+
+        imports, exports, functions, classes, routes = [], [], [], [], []
+
+        def walk(node):
+            t = node.type
+            if t == "import_statement":
+                s = node.child_by_field_name("source")
+                if s:
+                    imports.append(_text(s, src).strip("'\""))
+            elif t == "function_declaration":
+                n = node.child_by_field_name("name")
+                if n:
+                    functions.append(_text(n, src))
+            elif t == "class_declaration":
+                n = node.child_by_field_name("name")
+                if n:
+                    classes.append(_text(n, src))
+            elif t == "variable_declarator":
+                n = node.child_by_field_name("name")
+                v = node.child_by_field_name("value")
+                if n and v and v.type in ("arrow_function", "function_expression"):
+                    functions.append(_text(n, src))
+            elif t == "export_statement":
+                decl = node.child_by_field_name("declaration")
+                if decl:
+                    n = decl.child_by_field_name("name")
+                    if n:
+                        exports.append(_text(n, src))
+                    elif decl.type in ("lexical_declaration", "variable_declaration"):
+                        for c in decl.named_children:
+                            if c.type == "variable_declarator":
+                                cn = c.child_by_field_name("name")
+                                if cn:
+                                    exports.append(_text(cn, src))
+            elif t == "call_expression":
+                fn = node.child_by_field_name("function")
+                args = node.child_by_field_name("arguments")
+                if fn and fn.type == "member_expression" and args and args.named_children:
+                    prop = fn.child_by_field_name("property")
+                    first = args.named_children[0]
+                    if prop and _text(prop, src).lower() in HTTP_METHODS and first.type == "string":
+                        routes.append(f"{_text(prop, src).upper()} {_text(first, src).strip(chr(39) + chr(34))}")
+
+            for child in node.children:
+                walk(child)
+
+        walk(tree.root_node)
+        rel = f.relative_to(root).as_posix()
+        summary = FileAstSummary(
+            path=rel,
+            language=lang_name,
+            lines=src.count(b"\n") + 1,
+            imports=sorted(set(imports)),
+            exports=sorted(set(exports)),
+            functions=sorted(set(functions)),
+            classes=sorted(set(classes)),
+            routes=sorted(set(routes)),
+        )
+        summaries.append(summary)
+
+        parts = []
+        if summary.routes: parts.append("routes=[" + ", ".join(summary.routes) + "]")
+        if summary.classes: parts.append("classes=[" + ", ".join(summary.classes) + "]")
+        if summary.exports: parts.append("exports=[" + ", ".join(summary.exports) + "]")
+        if summary.functions: parts.append("fns=[" + ", ".join(summary.functions[:12]) + "]")
+        if parts:
+            map_lines.append(f"{rel}: " + " | ".join(parts))
+
+    return summaries, "\n".join(map_lines[:300])
+
+cli.py
+from __future__ import annotations
+import argparse
+from collections import Counter
+from pathlib import Path
+from app.stage0.runner import Stage0ReconRunner
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Stage 0 Deterministic Recon Engine")
+    ap.add_argument("repo_path", type=Path, help="Path to target repository")
+    ap.add_argument("--out", type=Path, default=None, help="Output project_dossier.json path")
+    args = ap.parse_args()
+
+    out = args.out or (args.repo_path.resolve() / "project_dossier.json")
+    dossier = Stage0ReconRunner().run(args.repo_path, out_path=out)
+    sevs = Counter(f.severity for f in dossier.security_findings)
+
+    print(f"Stage 0 complete in {dossier.duration_seconds}s -> {out}")
+    print(f"Files indexed : {dossier.total_files_indexed}")
+    print(f"Tech stack    : {', '.join(dossier.manifest.tech_stack) or 'None'}")
+    print(f"ORMs          : {', '.join(dossier.manifest.orms) or 'None'}")
+    print(f"AST JS/TS     : {len(dossier.ast_files)} files | SQL tables: {len(dossier.sql_map.tables)} | SQL anti-patterns: {len(dossier.sql_map.anti_patterns)}")
+    print(f"Security      : {len(dossier.security_findings)} findings {dict(sevs)}")
+    if dossier.warnings:
+        print(f"Warnings      : {dossier.warnings}")
+
+if __name__ == "__main__":
+    main()
+fact_sheet.py
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_ENV_USE_RE = re.compile(r"(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]{1,})")
+_ENV_LINE_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=", re.M)
+
+
+def build_repo_fact_sheet(root: Path, files: list[Path]) -> dict[str, Any]:
+    package_scripts: dict[str, dict[str, str]] = {}
+    docker_services: dict[str, dict[str, Any]] = {}
+    migrations: list[str] = []
+    tests: list[str] = []
+    docs: list[str] = []
+    template_files: list[str] = []
+    documented_env: set[str] = set()
+    used_env: set[str] = set()
+
+    for fp in files:
+        rel = fp.relative_to(root).as_posix()
+        low = rel.lower()
+        name = fp.name.lower()
+
+        if name == "package.json":
+            try:
+                pkg = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(pkg.get("scripts"), dict) and pkg["scripts"]:
+                    package_scripts[rel] = {str(k): str(v) for k, v in pkg["scripts"].items()}
+            except Exception:
+                pass
+        elif "docker-compose" in name or name in ("compose.yml", "compose.yaml"):
+            try:
+                dc = yaml.safe_load(fp.read_text(encoding="utf-8", errors="ignore")) or {}
+                for svc, cfg in (dc.get("services") or {}).items():
+                    if not isinstance(cfg, dict):
+                        continue
+                    env_keys: list[str] = []
+                    env_block = cfg.get("environment")
+                    if isinstance(env_block, dict):
+                        env_keys = [str(k) for k in env_block.keys()]
+                    elif isinstance(env_block, list):
+                        env_keys = [str(x).split("=", 1)[0].strip() for x in env_block if x]
+                    documented_env.update(k for k in env_keys if k.isupper())
+                    docker_services[str(svc)] = {
+                        "ports": cfg.get("ports") or [],
+                        "env_keys": env_keys[:20],
+                    }
+            except Exception:
+                pass
+        elif ".env.example" in name or ".env.sample" in name or ".env.template" in name:
+            template_files.append(rel)
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+            documented_env.update(_ENV_LINE_RE.findall(txt))
+
+        if fp.suffix.lower() == ".sql" or any(k in low for k in ("/migrations/", "migrate.", "seed.")):
+            migrations.append(rel)
+        if any(k in low for k in (".test.", ".spec.", "/tests/", "/__tests__/", "test-")):
+            tests.append(rel)
+        if fp.suffix.lower() == ".md":
+            docs.append(rel)
+
+        if fp.suffix.lower() in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
+            try:
+                txt = fp.read_text(encoding="utf-8", errors="ignore")
+                used_env.update(_ENV_USE_RE.findall(txt))
+            except Exception:
+                pass
+
+    builtin_env = {"NODE_ENV", "PORT", "HOST", "PATH", "HOME", "PWD", "CI", "DEBUG"}
+    undocumented = sorted(used_env - documented_env - builtin_env)
+    return {
+        "package_scripts": package_scripts,
+        "docker_services": docker_services,
+        "migrations_count": len(migrations),
+        "migrations_sample": migrations[:12],
+        "tests_count": len(tests),
+        "tests_sample": tests[:10],
+        "docs_count": len(docs),
+        "docs_sample": docs[:10],
+        "env_template_files": template_files,
+        "documented_env_vars": sorted(documented_env)[:40],
+        "used_env_vars": sorted(used_env)[:40],
+        "undocumented_env_vars": undocumented[:25],
+    }
+filters.py
+from __future__ import annotations
+from pathlib import Path
+
+IGNORE_DIRS = {
+    "node_modules", ".git", "dist", "build", ".next", ".nuxt", ".svelte-kit",
+    "coverage", ".cache", ".turbo", ".venv", "venv", "__pycache__", "out",
+}
+IGNORE_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".svg", ".pdf",
+    ".zip", ".tar", ".gz", ".7z", ".exe", ".dll", ".so", ".dylib",
+    ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".gguf", ".bin", ".map",
+}
+MAX_FILE_BYTES = 512 * 1024  # 512 KB cap to skip minified bundles
+
+def iter_project_files(root: Path) -> list[Path]:
+    files: list[Path] = []
+    for p in root.rglob("*"):
+        if any(part in IGNORE_DIRS for part in p.relative_to(root).parts):
+            continue
+        if not p.is_file():
+            continue
+        if p.suffix.lower() in IGNORE_EXTS:
+            continue
+        try:
+            if p.stat().st_size > MAX_FILE_BYTES:
+                continue
+        except OSError:
+            continue
+        files.append(p)
+    return sorted(files)
+manifest.py
+from __future__ import annotations
+import json, re
+from pathlib import Path
+import yaml
+from app.schemas.dossier import ManifestInfo
+
+FRAMEWORK_HINTS = {
+    "next": "Next.js", "react": "React", "vite": "Vite", "express": "Express",
+    "fastify": "Fastify", "hono": "Hono", "@nestjs/core": "NestJS",
+    "tailwindcss": "Tailwind CSS", "typescript": "TypeScript",
+    "pg": "PostgreSQL (pg)", "mysql2": "MySQL (mysql2)", "sqlite3": "SQLite",
+    "better-sqlite3": "SQLite", "ioredis": "Redis", "redis": "Redis",
+}
+ORM_HINTS = {
+    "prisma": "Prisma", "@prisma/client": "Prisma", "drizzle-orm": "Drizzle",
+    "sequelize": "Sequelize", "knex": "Knex", "typeorm": "TypeORM", "mongoose": "Mongoose",
+}
+
+def parse_manifests(root: Path) -> ManifestInfo:
+    info = ManifestInfo()
+    tech: set[str] = set()
+    orms: set[str] = set()
+    ports: set[str] = set()
+    env_vars: set[str] = set()
+
+    pkg = root / "package.json"
+    if pkg.is_file():
+        try:
+            data = json.loads(pkg.read_text(encoding="utf-8", errors="ignore"))
+            info.project_name = data.get("name")
+            info.scripts = {k: str(v) for k, v in (data.get("scripts") or {}).items()}
+            deps = list((data.get("dependencies") or {}).keys())
+            dev_deps = list((data.get("devDependencies") or {}).keys())
+            info.dependencies = deps
+            info.dev_dependencies = dev_deps
+            for dep in deps + dev_deps:
+                if dep in FRAMEWORK_HINTS:
+                    tech.add(FRAMEWORK_HINTS[dep])
+                if dep in ORM_HINTS:
+                    orms.add(ORM_HINTS[dep])
+        except Exception:
+            pass
+
+    if (root / "tsconfig.json").is_file():
+        info.has_tsconfig = True
+        tech.add("TypeScript")
+
+    # Never read .env secret values — only inspect .env.example / .env.sample keys
+    for name in (".env.example", ".env.sample", ".env.template"):
+        env_file = root / name
+        if env_file.is_file():
+            for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m = re.match(r"^\s*([A-Z][A-Z0-9_]+)\s*=", line)
+                if m:
+                    env_vars.add(m.group(1))
+
+    dockerfile = root / "Dockerfile"
+    if dockerfile.is_file():
+        tech.add("Docker")
+        for line in dockerfile.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = re.match(r"^\s*EXPOSE\s+(.+)", line, re.I)
+            if m:
+                for p in m.group(1).split():
+                    ports.add(p.strip())
+
+    for cname in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
+        cfile = root / cname
+        if cfile.is_file():
+            tech.add("Docker Compose")
+            try:
+                cdata = yaml.safe_load(cfile.read_text(encoding="utf-8", errors="ignore")) or {}
+                for svc_name, svc in (cdata.get("services") or {}).items():
+                    info.docker_services.append(str(svc_name))
+                    for p in (svc or {}).get("ports") or []:
+                        ports.add(str(p))
+                    env = (svc or {}).get("environment") or {}
+                    if isinstance(env, dict):
+                        env_vars.update(str(k) for k in env.keys())
+                    elif isinstance(env, list):
+                        for item in env:
+                            env_vars.add(str(item).split("=", 1)[0])
+            except Exception:
+                pass
+
+    if (root / "prisma" / "schema.prisma").is_file():
+        orms.add("Prisma")
+
+    readme = root / "README.md"
+    if readme.is_file():
+        info.readme_excerpt = readme.read_text(encoding="utf-8", errors="ignore")[:2500]
+
+    info.tech_stack = sorted(tech)
+    info.orms = sorted(orms)
+    info.ports = sorted(ports)
+    info.env_vars = sorted(env_vars)
+    return info
+route_ersolver.py
+from __future__ import annotations
+import posixpath, re
+from pathlib import Path
+from app.schemas.dossier import FileAstSummary, ResolvedEndpoint
+
+IMPORT_RE = re.compile(r"""import\s+(\w+)\s+from\s+['"]([^'"]+)['"]""")
+REQUIRE_RE = re.compile(r"""(?:const|let|var)\s+(\w+)\s*=\s*require\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+USE_RE = re.compile(r"""\b(?:app|router)\.use\s*\(\s*['"]([^'"]+)['"]\s*,\s*([^)]+)\)""")
+
+def _join_route(prefix: str, sub: str) -> str:
+    p = "/" + prefix.strip("/")
+    s = "/" + sub.strip("/") if sub.strip("/") else ""
+    out = (p + s) if p != "/" else (s or "/")
+    return re.sub(r"//+", "/", out)
+
+def _resolve_import_path(base_file: str, rel_import: str, ast_by_path: dict[str, FileAstSummary]) -> str | None:
+    if not rel_import.startswith("."):
+        return None
+    base_dir = posixpath.dirname(base_file)
+    joined = posixpath.normpath(posixpath.join(base_dir, rel_import))
+    candidates = [joined, f"{joined}.js", f"{joined}.ts", f"{joined}.mjs", f"{joined}/index.js", f"{joined}/index.ts"]
+    for c in candidates:
+        if c in ast_by_path:
+            return c
+    return None
+
+def resolve_express_routes(root: Path, ast_files: list[FileAstSummary]) -> list[ResolvedEndpoint]:
+    ast_by_path = {f.path: f for f in ast_files}
+    resolved: list[ResolvedEndpoint] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    for f in ast_files:
+        fp = root / f.path
+        if not fp.is_file():
+            continue
+        text = fp.read_text(encoding="utf-8", errors="ignore")
+        if ".use(" not in text:
+            continue
+
+        var_to_file: dict[str, str] = {}
+        for m in IMPORT_RE.finditer(text):
+            target = _resolve_import_path(f.path, m.group(2), ast_by_path)
+            if target:
+                var_to_file[m.group(1)] = target
+        for m in REQUIRE_RE.finditer(text):
+            target = _resolve_import_path(f.path, m.group(2), ast_by_path)
+            if target:
+                var_to_file[m.group(1)] = target
+
+        for m in USE_RE.finditer(text):
+            prefix = m.group(1)
+            raw_args = [a.strip() for a in m.group(2).split(",") if a.strip()]
+            if not raw_args:
+                continue
+            router_var = raw_args[-1]
+            middlewares = raw_args[:-1]
+            target_path = var_to_file.get(router_var)
+            if not target_path:
+                continue
+            target_ast = ast_by_path.get(target_path)
+            if not target_ast or not target_ast.routes:
+                continue
+            for r in target_ast.routes:
+                parts = r.split(" ", 1)
+                if len(parts) != 2:
+                    continue
+                method, sub_path = parts[0].upper(), parts[1]
+                full_path = _join_route(prefix, sub_path)
+                key = (method, full_path, target_path, ",".join(middlewares))
+                if key in seen:
+                    continue
+                seen.add(key)
+                resolved.append(ResolvedEndpoint(
+                    method=method,
+                    full_path=full_path,
+                    mount_prefix=prefix,
+                    route_path=sub_path,
+                    mount_file=f.path,
+                    route_file=target_path,
+                    middlewares=middlewares,
+                ))
+
+    return sorted(resolved, key=lambda e: (e.full_path, e.method))
+runner.py
+from __future__ import annotations
+import time
+from collections import Counter
+from pathlib import Path
+from app.schemas.dossier import ProjectDossier
+from app.stage0.filters import iter_project_files
+from app.stage0.manifest import parse_manifests
+from app.stage0.ast_mapper import map_js_ts_files
+from app.stage0.route_resolver import resolve_express_routes
+from app.stage0.syntax_checker import check_syntax_and_blockers
+from app.stage0.fact_sheet import build_repo_fact_sheet
+from app.stage0.sql_mapper import map_sql_files
+from app.stage0.scanners import run_security_scanners
+
+class Stage0ReconRunner:
+    def run(self, repo_path: Path, out_path: Path | None = None) -> ProjectDossier:
+        t0 = time.perf_counter()
+        root = repo_path.resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"Repository path not found: {root}")
+
+        files = iter_project_files(root)
+        file_inventory = [f.relative_to(root).as_posix() for f in files]
+        ext_counts = Counter((f.suffix.lower() or "<no-ext>") for f in files)
+        manifest = parse_manifests(root)
+        ast_files, repo_map_text = map_js_ts_files(root, files)
+        resolved_endpoints = resolve_express_routes(root, ast_files)
+        sql_map = map_sql_files(root, files)
+        findings, warnings = run_security_scanners(root, files)
+
+        dossier = ProjectDossier(
+            repo_root=str(root),
+            duration_seconds=round(time.perf_counter() - t0, 2),
+            total_files_indexed=len(files),
+            files_by_extension=dict(ext_counts.most_common(20)),
+            file_inventory=file_inventory,
+            manifest=manifest,
+            ast_files=ast_files,
+            resolved_endpoints=resolved_endpoints,
+            runtime_blockers=check_syntax_and_blockers(root, files),
+            fact_sheet=build_repo_fact_sheet(root, files),
+            repo_map_text=repo_map_text,
+            sql_map=sql_map,
+            security_findings=findings,
+            warnings=warnings,
+        )
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(dossier.model_dump_json(indent=2), encoding="utf-8")
+        return dossier
+scanner.py
+from __future__ import annotations
+import json, os, re, subprocess, tempfile
+from pathlib import Path
+from typing import Literal
+from app.schemas.dossier import SecurityFinding
+
+Severity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+
+APP_ROOT = Path(__file__).resolve().parents[3]
+TOOLS_DIR = APP_ROOT / "engine" / "tools"
+TRIVY_CACHE = APP_ROOT / "tmp" / "trivy-cache"
+
+STATIC_RULES: list[tuple[str, Severity, str, re.Pattern[str]]] = [
+    ("SQLI_TEMPLATE", "HIGH", "Possible SQL injection via template literal",
+     re.compile(r"\.(?:query|execute|raw)\s*\(\s*`[^`]*(?:SELECT|INSERT|UPDATE|DELETE)[^`]*\$\{", re.I)),
+    ("SQLI_CONCAT", "HIGH", "Possible SQL injection via string concatenation",
+     re.compile(r"\.(?:query|execute|raw)\s*\(\s*['\"](?:SELECT|INSERT|UPDATE|DELETE)[^'\"]*['\"]\s*\+", re.I)),
+    ("JS_EVAL", "HIGH", "Dynamic code execution via eval()/new Function()",
+     re.compile(r"\b(?:eval\s*\(|new\s+Function\s*\()")),
+    ("REACT_XSS", "MEDIUM", "dangerouslySetInnerHTML usage",
+     re.compile(r"dangerouslySetInnerHTML")),
+    ("TLS_DISABLED", "HIGH", "TLS certificate verification disabled",
+     re.compile(r"rejectUnauthorized\s*:\s*false")),
+]
+
+_SEV_MAP: dict[str, Severity] = {
+    "CRITICAL": "CRITICAL",
+    "HIGH": "HIGH",
+    "MEDIUM": "MEDIUM",
+    "LOW": "LOW",
+    "INFO": "INFO",
+}
+
+def _norm_sev(s: str | None) -> Severity:
+    return _SEV_MAP.get((s or "MEDIUM").upper(), "MEDIUM")
+
+def run_security_scanners(root: Path, files: list[Path]) -> tuple[list[SecurityFinding], list[str]]:
+    findings: list[SecurityFinding] = []
+    warnings: list[str] = []
+
+    # 1) Lightweight deterministic JS/TS static rules
+    for f in files:
+        if f.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
+            continue
+        rel = f.relative_to(root).as_posix()
+        for idx, line in enumerate(f.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            for rule_id, sev, title, rx in STATIC_RULES:
+                if rx.search(line):
+                    findings.append(SecurityFinding(
+                        tool="static-js-sql", severity=sev, rule_id=rule_id,
+                        title=title, file_path=rel, line=idx, detail=line.strip()[:160],
+                    ))
+
+    # 2) Gitleaks (hardcoded secrets)
+    gitleaks = TOOLS_DIR / "gitleaks.exe"
+    if gitleaks.is_file():
+        with tempfile.NamedTemporaryFile(dir=str(APP_ROOT / "tmp"), suffix=".json", delete=False) as tf:
+            rep_path = Path(tf.name)
+        try:
+            subprocess.run(
+                [str(gitleaks), "detect", "--source", str(root), "--no-git",
+                 "--report-format", "json", "--report-path", str(rep_path), "--exit-code", "0"],
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+            if rep_path.is_file() and rep_path.stat().st_size > 0:
+                for item in json.loads(rep_path.read_text(encoding="utf-8", errors="ignore")) or []:
+                    findings.append(SecurityFinding(
+                        tool="gitleaks", severity="HIGH",
+                        rule_id=str(item.get("RuleID", "secret")),
+                        title=str(item.get("Description", "Hardcoded secret detected")),
+                        file_path=str(item.get("File", "")),
+                        line=item.get("StartLine"),
+                        detail="Redacted secret match (verify and rotate if real).",
+                    ))
+        except Exception as exc:
+            warnings.append(f"Gitleaks failed: {exc}")
+        finally:
+            rep_path.unlink(missing_ok=True)
+    else:
+        warnings.append(f"gitleaks.exe not found in {TOOLS_DIR}.")
+
+    # 3) Trivy (CVEs + Dockerfile/IaC misconfigs, cache strictly on D:)
+    trivy = TOOLS_DIR / "trivy.exe"
+    if trivy.is_file():
+        env = os.environ.copy()
+        env["TRIVY_CACHE_DIR"] = str(TRIVY_CACHE)
+        try:
+            proc = subprocess.run(
+                [str(trivy), "fs", "--scanners", "vuln,misconfig", "--format", "json", "--quiet", str(root)],
+                capture_output=True, text=True, env=env, timeout=120, check=False,
+            )
+            if proc.stdout.strip().startswith("{"):
+                data = json.loads(proc.stdout)
+                for res in data.get("Results") or []:
+                    target = res.get("Target")
+                    for v in res.get("Vulnerabilities") or []:
+                        findings.append(SecurityFinding(
+                            tool="trivy", severity=_norm_sev(v.get("Severity")),
+                            rule_id=str(v.get("VulnerabilityID", "CVE")),
+                            title=f"{v.get('PkgName')}@{v.get('InstalledVersion')} -> fix {v.get('FixedVersion') or 'none'}",
+                            file_path=target, detail=str(v.get("Title", ""))[:180],
+                        ))
+                    for m in res.get("Misconfigurations") or []:
+                        findings.append(SecurityFinding(
+                            tool="trivy", severity=_norm_sev(m.get("Severity")),
+                            rule_id=str(m.get("ID", "MISCONFIG")),
+                            title=str(m.get("Title", "Misconfiguration")),
+                            file_path=target, detail=str(m.get("Message", ""))[:180],
+                        ))
+        except Exception as exc:
+            warnings.append(f"Trivy failed: {exc}")
+    else:
+        warnings.append(f"trivy.exe not found in {TOOLS_DIR}.")
+
+    return findings, warnings
+sql_mapper.py
+from __future__ import annotations
+import re
+from pathlib import Path
+import sqlglot
+from sqlglot import exp
+from app.schemas.dossier import SqlMap, SqlTableInfo, SqlQueryInfo
+
+NON_ORDERABLE_TYPES = ("UUID", "JSON", "JSONB", "VECTOR")
+
+def map_sql_files(root: Path, files: list[Path]) -> SqlMap:
+    sql_map = SqlMap()
+    table_col_types: dict[str, dict[str, str]] = {}
+
+    for f in files:
+        if f.suffix.lower() != ".sql":
+            continue
+        rel = f.relative_to(root).as_posix()
+        text = f.read_text(encoding="utf-8", errors="ignore")
+        try:
+            statements = sqlglot.parse(text, error_level=sqlglot.ErrorLevel.IGNORE)
+        except Exception:
+            continue
+
+        for stmt in statements:
+            if stmt is None:
+                continue
+            if isinstance(stmt, exp.Create) and str(stmt.args.get("kind") or "").upper() == "TABLE":
+                schema = stmt.this
+                tbl_node = schema.this if isinstance(schema, exp.Schema) else schema
+                tbl_name = tbl_node.name if tbl_node else "unknown"
+                cols, col_types, pks, fks = [], {}, [], []
+                for col in stmt.find_all(exp.ColumnDef):
+                    cname = col.name
+                    cols.append(cname)
+                    ctype = col.args.get("kind")
+                    col_types[cname] = ctype.sql().upper() if ctype else "UNKNOWN"
+                    if col.find(exp.PrimaryKeyColumnConstraint):
+                        pks.append(cname)
+                for pk in stmt.find_all(exp.PrimaryKey):
+                    pks.extend(c.name for c in pk.find_all(exp.Identifier) if c.name)
+                for ref in stmt.find_all(exp.Reference):
+                    ref_tbl = ref.find(exp.Table)
+                    if ref_tbl:
+                        fks.append(ref_tbl.name)
+                sql_map.tables.append(SqlTableInfo(
+                    name=tbl_name, source_file=rel,
+                    columns=cols, column_types=col_types,
+                    primary_keys=sorted(set(pks)), foreign_keys=sorted(set(fks)),
+                ))
+                table_col_types[tbl_name.lower()] = {k.lower(): v for k, v in col_types.items()}
+                if not pks:
+                    sql_map.anti_patterns.append(f"{rel}: Table '{tbl_name}' has no explicit PRIMARY KEY.")
+            elif isinstance(stmt, (exp.Select, exp.Insert, exp.Update, exp.Delete)):
+                tables = sorted({t.name for t in stmt.find_all(exp.Table) if t.name})
+                has_star = bool(list(stmt.find_all(exp.Star)))
+                sql_map.queries.append(SqlQueryInfo(
+                    source_file=rel, operation=stmt.key.upper(), tables=tables, uses_select_star=has_star
+                ))
+                if has_star and isinstance(stmt, exp.Select):
+                    sql_map.anti_patterns.append(f"{rel}: Uses SELECT * on {', '.join(tables) or 'query'}.")
+
+    # Cross-file check: detect MIN()/MAX() on UUID/JSONB/VECTOR columns inside JS/TS SQL queries
+    if table_col_types:
+        agg_rx = re.compile(r"\b(MIN|MAX)\s*\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)", re.I)
+        from_rx = re.compile(r"\bFROM\s+([a-zA-Z_][a-zA-Z0-9_]*)", re.I)
+        for f in files:
+            if f.suffix.lower() not in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
+                continue
+            rel = f.relative_to(root).as_posix()
+            text = f.read_text(encoding="utf-8", errors="ignore")
+            referenced_tables = [m.group(1).lower() for m in from_rx.finditer(text)]
+            for m in agg_rx.finditer(text):
+                fn_name, col_name = m.group(1).upper(), m.group(2).lower()
+                for tbl in set(referenced_tables):
+                    ctype = table_col_types.get(tbl, {}).get(col_name)
+                    if ctype and any(bad in ctype for bad in NON_ORDERABLE_TYPES):
+                        sql_map.anti_patterns.append(
+                            f"{rel}: {fn_name}({col_name}) called on {ctype} column of table '{tbl}' (PostgreSQL runtime error: function {fn_name.lower()}({ctype.lower()}) does not exist)."
+                        )
+
+    return sql_map
+syntax_checker.py
+from __future__ import annotations
+
+import ast
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from tree_sitter import Language, Parser
+import tree_sitter_javascript as tsjs
+import tree_sitter_typescript as tsts
+
+_MERGE_RE = re.compile(r"^(<{7}\s|={7}$|>{7}\s)", re.M)
+_JS_LANG = Language(tsjs.language())
+_TS_LANG = Language(tsts.language_typescript())
+_TSX_LANG = Language(tsts.language_tsx())
+
+
+def _ts_errors(src_bytes: bytes, lang: Language, max_hits: int = 3) -> list[tuple[int, str]]:
+    parser = Parser(lang)
+    tree = parser.parse(src_bytes)
+    if not tree.root_node.has_error:
+        return []
+    lines = src_bytes.decode("utf-8", errors="ignore").splitlines()
+    hits: list[tuple[int, str]] = []
+    seen_lines: set[int] = set()
+    stack = [tree.root_node]
+    while stack and len(hits) < max_hits:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            ln = node.start_point[0] + 1
+            if ln not in seen_lines:
+                seen_lines.add(ln)
+                snippet = lines[ln - 1].strip()[:120] if 0 < ln <= len(lines) else ""
+                kind = f"missing token near '{node.type}'" if node.is_missing else "syntax error"
+                hits.append((ln, f"{kind}: {snippet}"))
+        elif node.has_error:
+            for ch in reversed(node.children):
+                if ch.has_error or ch.type == "ERROR" or ch.is_missing:
+                    stack.append(ch)
+    return hits
+
+
+def check_syntax_and_blockers(root: Path, files: list[Path]) -> list[dict[str, Any]]:
+    blockers: list[dict[str, Any]] = []
+    for fp in files:
+        if len(blockers) >= 40:
+            break
+        rel = fp.relative_to(root).as_posix()
+        ext = fp.suffix.lower()
+        try:
+            raw = fp.read_bytes()
+        except Exception:
+            continue
+        if len(raw) > 1_000_000:
+            continue
+        text = raw.decode("utf-8", errors="ignore")
+
+        m = _MERGE_RE.search(text)
+        if m:
+            ln = text[: m.start()].count("\n") + 1
+            blockers.append({
+                "file": rel, "line": ln, "kind": "merge_conflict",
+                "message": "Unresolved Git merge conflict marker detected",
+            })
+
+        if ext in (".js", ".mjs", ".cjs", ".jsx"):
+            for ln, msg in _ts_errors(raw, _JS_LANG):
+                blockers.append({"file": rel, "line": ln, "kind": "syntax_error", "message": msg})
+        elif ext == ".ts":
+            for ln, msg in _ts_errors(raw, _TS_LANG):
+                blockers.append({"file": rel, "line": ln, "kind": "syntax_error", "message": msg})
+        elif ext == ".tsx":
+            for ln, msg in _ts_errors(raw, _TSX_LANG):
+                blockers.append({"file": rel, "line": ln, "kind": "syntax_error", "message": msg})
+        elif ext == ".py":
+            try:
+                ast.parse(text, filename=rel)
+            except SyntaxError as exc:
+                blockers.append({
+                    "file": rel, "line": exc.lineno or 1, "kind": "syntax_error",
+                    "message": f"Python SyntaxError: {exc.msg}",
+                })
+        elif fp.name.lower() == "package.json":
+            try:
+                json.loads(text)
+            except Exception as exc:
+                blockers.append({
+                    "file": rel, "line": getattr(exc, "lineno", 1), "kind": "invalid_json",
+                    "message": f"Invalid package.json: {exc}",
+                })
+    return blockers

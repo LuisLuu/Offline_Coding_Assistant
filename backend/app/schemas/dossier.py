@@ -34,7 +34,8 @@ class ResolvedEndpoint(BaseModel):
     mount_file: str
     route_file: str
     middlewares: list[str] = Field(default_factory=list)
-
+    auth_status: str = "unresolved_mount"
+    
 class SqlTableInfo(BaseModel):
     name: str
     source_file: str

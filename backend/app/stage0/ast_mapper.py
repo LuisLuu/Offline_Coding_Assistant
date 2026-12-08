@@ -70,8 +70,15 @@ def map_js_ts_files(root: Path, files: list[Path]) -> tuple[list[FileAstSummary]
                 if fn and fn.type == "member_expression" and args and args.named_children:
                     prop = fn.child_by_field_name("property")
                     first = args.named_children[0]
-                    if prop and _text(prop, src).lower() in HTTP_METHODS and first.type == "string":
-                        routes.append(f"{_text(prop, src).upper()} {_text(first, src).strip(chr(39) + chr(34))}")
+                    if (
+                        prop
+                        and _text(prop, src).lower() in HTTP_METHODS
+                        and first.type == "string"
+                        and len(args.named_children) >= 2
+                    ):
+                        route_path = _text(first, src).strip("'\"")
+                        if route_path.startswith("/") or route_path == "*":
+                            routes.append(f"{_text(prop, src).upper()} {route_path}")
 
             for child in node.children:
                 walk(child)

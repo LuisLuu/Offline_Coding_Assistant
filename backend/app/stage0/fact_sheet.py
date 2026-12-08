@@ -10,6 +10,43 @@ import yaml
 _ENV_USE_RE = re.compile(r"(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]{1,})")
 _ENV_LINE_RE = re.compile(r"^\s*([A-Z][A-Z0-9_]{1,})\s*=", re.M)
 
+_DEFENSE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("cors", re.compile(r"\bcors\s*\(", re.I)),
+    ("helmet", re.compile(r"\bhelmet\s*\(", re.I)),
+    ("health_endpoint", re.compile(r"""\.(?:get|all)\s*\(\s*['"][^'"]*health[^'"]*['"]""", re.I)),
+    ("jwt_verify_or_alg", re.compile(r"\bjwt\.verify\s*\(|\balgorithms\s*:\s*\[", re.I)),
+    ("upload_limits", re.compile(r"\bfileSize\s*:|\blimits\s*:\s*\{|\bmulter\s*\(", re.I)),
+    ("rate_limiter", re.compile(r"\brateLimit\s*\(|\bexpress-rate-limit\b|\brateLimiter\b", re.I)),
+    ("rate_limit_cleanup", re.compile(r"\bsetInterval\s*\(|\bprune\w*|\bcleanup\w*", re.I)),
+    ("disable_rate_limit_flag", re.compile(r"\bDISABLE_RATE_LIMIT\b")),
+]
+
+
+def _detect_defenses(root: Path, files: list[Path]) -> list[dict[str, Any]]:
+    hits: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    for fp in files:
+        if fp.suffix.lower() not in (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"):
+            continue
+        rel = fp.relative_to(root).as_posix()
+        try:
+            lines = fp.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            continue
+        for idx, line in enumerate(lines, 1):
+            for defense_name, rx in _DEFENSE_PATTERNS:
+                if counts.get(defense_name, 0) >= 3:
+                    continue
+                if rx.search(line):
+                    counts[defense_name] = counts.get(defense_name, 0) + 1
+                    hits.append({
+                        "defense": defense_name,
+                        "file": rel,
+                        "line": idx,
+                        "snippet": line.strip()[:160],
+                    })
+    return hits
+
 
 def build_repo_fact_sheet(root: Path, files: list[Path]) -> dict[str, Any]:
     package_scripts: dict[str, dict[str, str]] = {}
@@ -86,4 +123,5 @@ def build_repo_fact_sheet(root: Path, files: list[Path]) -> dict[str, Any]:
         "documented_env_vars": sorted(documented_env)[:40],
         "used_env_vars": sorted(used_env)[:40],
         "undocumented_env_vars": undocumented[:25],
+        "detected_defenses": _detect_defenses(root, files),
     }
